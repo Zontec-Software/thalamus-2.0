@@ -163,6 +163,17 @@ export function addDays(date: string, days: number): string {
   return localDate(value)
 }
 
+/** Soma dias úteis (segunda a sexta). Feriado não entra na conta. */
+export function addBusinessDays(date: string, days: number): string {
+  const value = new Date(`${date}T12:00:00`)
+  let left = days
+  while (left > 0) {
+    value.setDate(value.getDate() + 1)
+    if (value.getDay() !== 0 && value.getDay() !== 6) left -= 1
+  }
+  return localDate(value)
+}
+
 const round = (value: number) => Math.round(value * 1000) / 1000
 
 export function nextId(state: ErpState, prefix: string): string {

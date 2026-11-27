@@ -12,7 +12,7 @@ import ToastHost from './components/ToastHost.vue'
 import TourGuide from './components/TourGuide.vue'
 import { allocationOf } from './domain/budget'
 import { missingProfile } from './domain/organization'
-import { AREAS, areaDestination, areaOf, moduleFeature, moduleOf, navTarget, owns, type NavItem } from './navigation'
+import { AREAS, areaDestination, areaOf, moduleFeature, moduleOf, navTarget, ownsItem, type NavItem } from './navigation'
 import { useErpStore } from './stores/erp'
 import { useUiStore } from './stores/ui'
 import { PAGE_TOURS, WELCOME_KEY, WELCOME_TOUR, tourKey } from './tour/steps'
@@ -95,7 +95,7 @@ const results = computed(() => {
     ...store.state.items.filter(item => has(item.code, item.name)).map(item => ({ key: item.id, type: 'Produto', title: item.code, text: store.itemLabel(item.id), open: () => router.push(`/produtos/item/${item.id}`) })),
     ...store.state.requisitions.filter(req => has(req.id, req.omiePo ?? '')).map(req => ({ key: req.id, type: 'Compra', title: req.id, text: `${store.itemLabel(req.itemId)} · ${req.status}`, open: () => router.push('/compras') })),
     ...store.state.opportunities.filter(entry => has(entry.id, entry.title, store.partnerName(entry.partnerId))).map(entry => ({ key: entry.id, type: 'CRM', title: entry.id, text: `${entry.title} · ${entry.stage}`, open: () => router.push(`/crm/oportunidade/${entry.id}`) })),
-    ...store.state.proposals.filter(entry => has(entry.id, store.partnerName(entry.partnerId))).map(entry => ({ key: entry.id, type: 'Proposta', title: entry.id, text: `${store.partnerName(entry.partnerId)} · ${entry.status}`, open: () => ui.openRecord('proposal', entry.id) })),
+    ...store.state.proposals.filter(entry => has(entry.id, store.partnerName(entry.partnerId))).map(entry => ({ key: entry.id, type: 'Proposta', title: entry.id, text: `${store.partnerName(entry.partnerId)} · ${entry.status}`, open: () => router.push(`/pedidos/proposta/${entry.id}`) })),
     ...store.state.demands.filter(entry => has(entry.id, entry.description)).map(entry => ({ key: entry.id, type: 'Demanda', title: entry.id, text: `${entry.description} · ${entry.status}`, open: () => ui.openRecord('demand', entry.id) })),
     ...store.state.purchaseOrders.filter(entry => has(entry.id, store.partnerName(entry.supplierId))).map(entry => ({ key: entry.id, type: 'Pedido de compra', title: entry.id, text: `${store.partnerName(entry.supplierId)} · ${entry.status}`, open: () => ui.openRecord('purchase', entry.id) })),
     ...store.state.technicalServiceOrders.filter(entry => has(entry.id, entry.description, store.partnerName(entry.partnerId), entry.assetSerial ?? '')).map(entry => ({ key: entry.id, type: 'Assistência', title: entry.id, text: `${entry.description} · ${entry.status}`, open: () => ui.openRecord('technical', entry.id) })),
@@ -280,7 +280,7 @@ watch(() => ui.tourSteps.length, length => { if (length === 0) maybeStartTour() 
         <div class="module-tabs">
           <template v-for="(group, index) in navigation" :key="group.label">
             <span v-if="index" class="module-sep" :title="group.label"></span>
-            <RouterLink v-for="item in group.items" :key="item.label" :to="navTarget(item)" class="module-tab" :class="{ 'router-link-active': owns(item.to, route.path) }" :data-tour="item.tour">
+            <RouterLink v-for="item in group.items" :key="item.label" :to="navTarget(item)" class="module-tab" active-class="" exact-active-class="" :class="{ 'router-link-active': ownsItem(item, route.path) }" :data-tour="item.tour">
               <component :is="item.icon" :size="15" />
               <span>{{ item.label }}</span>
             </RouterLink>

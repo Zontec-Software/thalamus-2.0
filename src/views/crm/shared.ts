@@ -56,7 +56,7 @@ export const OPPORTUNITY_COLUMNS: { id: OpportunityColumn; label: string }[] = [
   { id: 'tenant', label: 'Empresa' },
 ]
 
-const COLUMNS_KEY = 'thalamus-crm-colunas-v2'
+const COLUMNS_KEY = 'thalamus-crm-colunas-v3'
 const savedColumns = (() => {
   try {
     const raw = JSON.parse(localStorage.getItem(COLUMNS_KEY) ?? 'null')

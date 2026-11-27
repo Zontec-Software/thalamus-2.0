@@ -6,6 +6,7 @@ import * as engine from '../domain/engine'
 import * as enterprise from '../domain/enterprise'
 import * as crmEffort from '../domain/crmEffort'
 import * as crmRoutine from '../domain/crmRoutine'
+import * as commercial from '../domain/commercial'
 import * as engineering from '../domain/engineering'
 import * as budget from '../domain/budget'
 import type { BudgetApproachId } from '../domain/budget'
@@ -25,10 +26,10 @@ import type { ErpState } from '../domain/engine'
 import { createSeedState } from '../mocks/seed'
 import type { OmieGateway } from '../services/omie/gateway'
 import { MockOmieGateway } from '../services/omie/mockOmieGateway'
-import type { AccessProfile, ApprovalRole, FiscalSnapshot, FunctionalityId, MaintenanceOrder, NewActivityFile, NewActivityInput, NonConformity, Resource, Role, SalesOrder, UnitConversion } from '../types/domain'
+import type { AccessProfile, ApprovalRole, FiscalSnapshot, FunctionalityId, MaintenanceOrder, NewActivityFile, NewActivityInput, NonConformity, Opportunity, Proposal, Resource, Role, SalesOrder, UnitConversion } from '../types/domain'
 import { useUiStore } from './ui'
 
-const STORAGE_KEY = 'thalamus-erp-v68'
+const STORAGE_KEY = 'thalamus-erp-v72'
 
 /** Versões anteriores ficam no navegador e estouram a cota. Não há migração: a chave atual é a única que vale. */
 function forgetOlderSaves() {
@@ -294,7 +295,8 @@ export const useErpStore = defineStore('erp', () => {
   const updateOpportunity = bind(enterprise.updateOpportunity, 'Oportunidade atualizada')
   const setSalesGoal = bind(enterprise.setSalesGoal, 'Meta anual gravada')
   const requestOpportunityChange = bind(engineering.requestChangeForOpportunity, change => `${change.id} pedido a partir da oportunidade`)
-  const moveOpportunity = bind(enterprise.moveOpportunity, opportunity => `${opportunity.id}: ${opportunity.stage}`)
+  const moveOpportunity = (id: string, stage: Opportunity['stage'], reason?: string) =>
+    run(() => enterprise.moveOpportunity(state, id, stage, actor(), reason), opportunity => `${opportunity.id}: ${opportunity.stage}`)
   const advanceOpportunity = bind(enterprise.advanceOpportunity, opportunity => `${opportunity.id}: ${opportunity.stage}`)
   const loseOpportunity = bind(enterprise.loseOpportunity, 'Oportunidade marcada como perdida')
   const addActivity = (id: string, input: NewActivityInput) => run(
@@ -311,6 +313,8 @@ export const useErpStore = defineStore('erp', () => {
   )
   const createProposal = bind(enterprise.createProposal, proposal => `${proposal.id} criada`)
   const updateProposal = bind(enterprise.updateProposal)
+  const setProposalPattern = bind(enterprise.setProposalPattern, 'Personalização da linha atualizada')
+  const setProposalTransport = bind(enterprise.setProposalTransport, 'Transporte salvo')
   const addProposalLine = bind(enterprise.addProposalLine, 'Linha adicionada')
   const updateProposalLine = bind(enterprise.updateProposalLine)
   const removeProposalLine = bind(enterprise.removeProposalLine, 'Linha removida')
@@ -327,6 +331,25 @@ export const useErpStore = defineStore('erp', () => {
   const confirmSalesOrder = bind(enterprise.confirmSalesOrder, order => `${order.id} confirmado${order.omieId ? ` e enviado ao Omie (${order.omieId})` : ''}`)
   const changeSalesOrderLine = bind(enterprise.changeSalesOrderLine, 'Linha do pedido alterada')
   const cancelSalesOrder = bind(enterprise.cancelSalesOrder, order => `${order.id} cancelado`)
+  const sentMessage = (proposal: Proposal) => proposal.status === 'Em aprovação' ? `${proposal.id} aguarda a aprovação do desconto` : `${proposal.id} enviada ao cliente`
+  const createProposalWithItems = bind(commercial.createProposalWithItems, sentMessage)
+  const createDirectProposal = (input: commercial.ProposalDraftInput & { partnerId: string }) =>
+    run(() => commercial.createDirectProposal(state, { ...input, ownerId: ui.sessionUserId, tenantId: ui.activeTenantId }, actor()), sentMessage)
+  const editProposalItems = bind(commercial.editProposalItems, proposal => `Versão ${proposal.version} enviada ao cliente`)
+  const setProposalConditions = bind(enterprise.setProposalConditions, 'Proposta atualizada')
+  const moveSalesStage = (id: string, target: enterprise.SalesStage, reason = '') => run(() => commercial.moveSalesStage(state, id, target, reason, actor()), proposal => {
+    const stage = enterprise.proposalSalesStage(state, proposal)
+    if (reason) return `Proposta voltou para ${stage}`
+    if (stage === 'Em planejamento') return 'Proposta enviada para o submódulo de Operações'
+    if (stage === 'Aprovada') return proposal.salesOrderId ? `Proposta aprovada: pedido ${proposal.salesOrderId} criado` : 'Proposta aprovada'
+    if (stage === 'Faturada') return `Proposta faturada: nota ${commercial.proposalInvoice(state, proposal) ?? ''}`.trim()
+    return `Proposta em ${stage}`
+  })
+  const cancelSalesDocument = bind(commercial.cancelSalesDocument, 'Proposta cancelada')
+  const saveSalesGoal = (tenant: string, year: number, months: number[]) => run(() => commercial.saveSalesGoal(state, tenant, year, months, actor()), 'Meta gravada. Vale para o faturamento depois da aprovação da gestão')
+  const requestPap = bind(commercial.requestPap, change => `${change.id} enviado para Engenharia`)
+  const createClient = (input: commercial.NewClientInput) => run(() => commercial.createClient(state, input, ui.sessionUserId, actor()), partner => `${partner.name} cadastrado`)
+  const saveClientRegistration = bind(partners.saveClientRegistration, 'Cadastro salvo')
 
   /* Rotina comercial por perfil. A permissão é conferida aqui e o escopo (próprio, equipe, grupo) também. */
   const crmViewer = (): crmEffort.CrmViewer => ({ userId: ui.sessionUserId, team: can('crm.equipe.consultar'), all: can('crm.equipe.consultar') && (can('crm.consultar_consolidado') || isAccessAdministrator()) })
@@ -561,6 +584,10 @@ export const useErpStore = defineStore('erp', () => {
   const addPartnerContact = bind(partners.addContact, 'Contato incluído')
   const setPartnerVertical = bind(partners.setPartnerVertical, 'Vertical do cliente salva')
   const addPartnerAddress = bind(partners.addAddress, 'Endereço incluído')
+  const addPartnerPattern = bind(partners.addPartnerPattern, pattern => `${pattern.name} incluído`)
+  const removePartnerPattern = bind(partners.removePartnerPattern, 'Padrão excluído')
+  const addPatternFiles = bind(partners.addPatternFiles, 'Arquivos inseridos')
+  const removePatternFile = bind(partners.removePatternFile, 'Arquivo removido')
   const addPartnerRole = bind(partners.addRole, partner => `${partner.name} atualizado`)
   const inactivatePartnerRole = bind(partners.inactivateRole, 'Papel inativado. Novas solicitações deste papel ficam bloqueadas')
   const registerAnnualBilling = bind(partners.registerAnnualBilling, 'Faturamento anual registrado. Nenhuma classe foi sugerida')
@@ -794,8 +821,9 @@ export const useErpStore = defineStore('erp', () => {
     createDemand, attendDemand, attendDemandFromStock, contractService, completeDemand, cancelDemand,
     createPurchaseOrder, selectQuote, cancelPurchaseOrder, advancePurchaseOrder,
     createOpportunity, updateOpportunity, setSalesGoal, saveDiscovery, startImplementation, completeActivity, approveSalesGoal, reviewEffort, correctEffort, saveSellerLink, saveEffortRule, assignPartnerOwner, setCommercialClass, createChannelCase, answerChannelCase, linkChannelOrder, registerActivityViaMcp, crmViewer, crmSellers, moveOpportunity, advanceOpportunity, loseOpportunity, addActivity, addActivityAttachment, toggleActivity,
-    createProposal, updateProposal, addProposalLine, updateProposalLine, removeProposalLine, advanceProposal, rejectProposal,
+    createProposal, updateProposal, setProposalPattern, setProposalTransport, addProposalLine, updateProposalLine, removeProposalLine, advanceProposal, rejectProposal,
     cancelProposal, reviseProposal, confirmSalesOrder, changeSalesOrderLine, cancelSalesOrder, confirmDelivery,
+    createProposalWithItems, createDirectProposal, editProposalItems, setProposalConditions, moveSalesStage, cancelSalesDocument, saveSalesGoal, requestPap, createClient, saveClientRegistration,
     receivePurchase, decideReceipt, setWarrantyPolicy, approveWarrantyPolicy, setWarrantyStatus,
     createRental, updateRental, activateRental, returnRental, cancelRental, recordTraining, updateTraining,
     saveFacility, requestMovement, approveMovement, completeMovement, cancelMovement, openInventory, countInventoryLine, closeInventoryCount, resolveInventoryLine, setDepreciation,
@@ -804,6 +832,6 @@ export const useErpStore = defineStore('erp', () => {
     createProject, addMilestone, toggleMilestone, setProjectStatus, addProjectRisk, recordProjectResult,
     createBudget, distributeGroupBudget, setAnnualBudget, adjustBudget, createBudgetCategory, updateBudgetCategory, configureBudget, decideBudgetException, acknowledgeBudgetAlert, linkBudgetInvoice,
     applyBudgetGrowth, applyRevenueTarget, applyBudgetApproach, applyPriorSeasonality, setMonthlyBudget, setSectorAllocations, setCategoryAssignment, createBudgetGroup, createPlannedCompany, saveBudgetSimulation, applyBudgetSimulation, applyGroupGrowth, applyGroupRevenueTarget,
-    createUser, linkAccountToPerson, updateUser, updatePerson, setPersonPhoto, updateEmployment, createSector, createJob, updateJob, createJobLevel, renameJobLevel, moveJobLevel, removeJobLevel, createShift, renameShift, removeShift, createPosition, updatePosition, removePosition, placeSector, setSectorLeadership, suggestIdentity, confirmIdentity, refuseIdentity, addProjectParticipation, grantCompanyAccess, openLinkedEmployment, resetPin, provisionDirectoryAccount, retryDirectoryAccount, createJobOpening, updateJobOpening, setJobStatus, addPeopleChecklistItem, registerCandidate, noteCandidateView, prepareBriefing, reviewBriefing, scheduleInterview, setInterviewConfirmation, recordSelectionResult, setApplicationStage, setPeopleChecklistItem, hireCandidate, changeAssignment, recordReview, startOffboarding, revokeAccess, closeOffboarding, createPartner, updatePartnerMaster, addPartnerContact, setPartnerVertical, addPartnerAddress, addPartnerRole, inactivatePartnerRole, registerAnnualBilling, decideAbcSuggestion, setItemCriticality, createService, updateService, setServiceStatus, openServiceRoutingChange, createAsset, updateAsset, createResource, updateResource, inactivateResource, reactivateResource, removeResource,
+    createUser, linkAccountToPerson, updateUser, updatePerson, setPersonPhoto, updateEmployment, createSector, createJob, updateJob, createJobLevel, renameJobLevel, moveJobLevel, removeJobLevel, createShift, renameShift, removeShift, createPosition, updatePosition, removePosition, placeSector, setSectorLeadership, suggestIdentity, confirmIdentity, refuseIdentity, addProjectParticipation, grantCompanyAccess, openLinkedEmployment, resetPin, provisionDirectoryAccount, retryDirectoryAccount, createJobOpening, updateJobOpening, setJobStatus, addPeopleChecklistItem, registerCandidate, noteCandidateView, prepareBriefing, reviewBriefing, scheduleInterview, setInterviewConfirmation, recordSelectionResult, setApplicationStage, setPeopleChecklistItem, hireCandidate, changeAssignment, recordReview, startOffboarding, revokeAccess, closeOffboarding, createPartner, updatePartnerMaster, addPartnerContact, setPartnerVertical, addPartnerAddress, addPartnerPattern, removePartnerPattern, addPatternFiles, removePatternFile, addPartnerRole, inactivatePartnerRole, registerAnnualBilling, decideAbcSuggestion, setItemCriticality, createService, updateService, setServiceStatus, openServiceRoutingChange, createAsset, updateAsset, createResource, updateResource, inactivateResource, reactivateResource, removeResource,
   }
 })

@@ -1,6 +1,6 @@
 # Contrato futuro do backend — Produtos
 
-Este documento registra o schema `t2_engenharia` do `thalamus2-engenharia/api` (frontend `thalamus2-engenharia/web`). A primeira entrega oficial cobre item, classe, ciclo de vida com homologação, fiscal com marca de envio ao Omie, preço de venda e estrutura por versão; ferramental, embalagem, roteiro, mídia e ECO continuam só no mockup até a próxima rodada. Login, empresa e permissão ficam no schema `t2_core`. O mockup continua sendo a referência funcional (`src/domain/catalog.ts`, `catalogExtensions.ts` e `engineering.ts`). Cada registro pertence a uma empresa (tenant), conforme `docs/multitenancy.md`. Código igual em empresas diferentes não significa o mesmo item.
+Este documento registra o schema `t2_engenharia` do `thalamus2-engenharia-api` (frontend `thalamus2-engenharia-web`). A primeira entrega oficial cobre item, classe, ciclo de vida com homologação, fiscal com marca de envio ao Omie, preço de venda e estrutura por versão; ferramental, embalagem, roteiro, mídia e ECO continuam só no mockup até a próxima rodada. Login, empresa e permissão ficam no schema `t2_core`. O mockup continua sendo a referência funcional (`src/domain/catalog.ts`, `catalogExtensions.ts` e `engineering.ts`). Cada registro pertence a uma empresa (tenant), conforme `docs/multitenancy.md`. Código igual em empresas diferentes não significa o mesmo item.
 
 ## Recursos
 

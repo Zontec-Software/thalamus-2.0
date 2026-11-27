@@ -1,241 +1,260 @@
+<style scoped>
+.panel-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.temp-grid { display: grid; gap: 10px; }
+.temp-tile { display: flex; justify-content: space-between; align-items: center; border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; background: white; cursor: pointer; font: inherit; text-align: left; }
+.temp-tile strong { font: 700 18px Outfit; color: #1F2D3A; display: block; }
+.temp-tile small { color: var(--muted); font-size: 11.5px; }
+.temp-tile[data-temp="Quente"] { border-left: 4px solid #c2410c; }
+.temp-tile[data-temp="Morno"] { border-left: 4px solid #d97706; }
+.temp-tile[data-temp="Frio"] { border-left: 4px solid #3a58a3; }
+.temp-tile.on[data-temp="Quente"] { background: #fdeee9; }
+.temp-tile.on[data-temp="Morno"] { background: #fff6e9; }
+.temp-tile.on[data-temp="Frio"] { background: #EEF4FB; }
+.sales-funnel-row small { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.expand-row td { background: #F6F9FD; }
+.expand-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px 18px; padding: 6px 2px; }
+.expand-grid span { display: block; font-size: 10.5px; font-weight: 700; letter-spacing: .5px; text-transform: uppercase; color: var(--muted); }
+.more-readings { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); margin: 4px 2px 0; }
+.goal-month.frozen input { background: #f3f5f7; }
+</style>
+
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { Target } from 'lucide-vue-next'
 import BaseModal from '../../components/BaseModal.vue'
 import StatusBadge from '../../components/StatusBadge.vue'
-import { billingForMonth, conquestsIn, partnersWithoutOwner } from '../../domain/crmRoutine'
-import { recentWeeks, sellerLinkOf } from '../../domain/crmEffort'
+import { attentionList, commercialProposals, conversionOf, frozenMonths, nextActionOf, rateGoal, salesFunnel } from '../../domain/commercial'
+import { billingForMonth, conquestsIn, goalForMonth, partnersWithoutOwner } from '../../domain/crmRoutine'
 import { today } from '../../domain/engine'
-import { CRM_TEMPERATURES, opportunityIsOpen, opportunityIsWon, splitSalesGoal, stagesOf } from '../../domain/enterprise'
+import { CRM_TEMPERATURES, PRODUCT_STAGES, SOLUTION_STAGES, funnelOf, opportunityIsOpen } from '../../domain/enterprise'
 import { useErpStore } from '../../stores/erp'
 import { useUiStore } from '../../stores/ui'
 import type { Opportunity, OpportunityTemperature } from '../../types/domain'
 import { fmtCurrency, fmtDate } from '../../utils/format'
-import EffortWeekCard from './EffortWeekCard.vue'
-import { attentionOf, crmScope, useCrmScope } from './shared'
+import { crmScope, useCrmScope } from './shared'
+
+const ZONTEC = 'tenant-roboflex-sul'
+const MONTHS = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
+const stageColors = ['#a8521b', '#c47a3a', '#5b47b0', '#2c7368', '#36703e', '#2a5f9e', '#6b3d8f']
 
 const store = useErpStore()
 const ui = useUiStore()
 const router = useRouter()
-const { opportunities, tenantIds, tenantName, grouped, canTeam } = useCrmScope()
-const period = ref<'month' | 'year'>('month')
-const goalOpen = ref(false)
-const goalMonths = ref<number[]>(splitSalesGoal(0))
-const temperature = ref<OpportunityTemperature | ''>('')
-const stageFocus = ref<Opportunity['stage'] | ''>('')
-
-const year = Number(today().slice(0, 4))
-const month = today().slice(0, 7)
-const monthIndex = Number(month.slice(5, 7)) - 1
-const monthNames = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez']
-const stageColors = ['#a8521b', '#c47a3a', '#5b47b0', '#2c7368', '#36703e', '#2a5f9e', '#6b3d8f']
+const { opportunities, tenantIds, tenantName, grouped, canGroup, canTeam } = useCrmScope()
 const ownerFilter = computed(() => canTeam.value ? (crmScope.owner ? [crmScope.owner] : undefined) : [ui.sessionUserId])
 
-/** As fases do quadro seguem a trilha escolhida; sem escolha, Produtos Roboflex. */
-const funnel = computed(() => crmScope.funnel || 'Produtos')
-const stages = computed(() => stagesOf(funnel.value))
+const year = Number(today().slice(0, 4))
+const month = ref(Number(today().slice(5, 7)) - 1)
+const period = ref<'month' | 'quarter' | 'year'>('month')
+const temperature = ref<OpportunityTemperature | ''>('')
+const expanded = ref('')
 
-const scoped = computed(() => opportunities.value.filter(entry => {
-  if (temperature.value && (entry.temperature ?? 'Morno') !== temperature.value) return false
-  if (stageFocus.value && entry.stage !== stageFocus.value) return false
-  return true
-}))
-const open = computed(() => scoped.value.filter(opportunityIsOpen))
-const won = computed(() => scoped.value.filter(opportunityIsWon))
-const lost = computed(() => scoped.value.filter(entry => entry.stage === 'Perdido'))
+/* Faturamento do período: meta aprovada contra as notas elegíveis. */
+const periodMonths = computed(() => {
+  if (period.value === 'year') return Array.from({ length: 12 }, (_, index) => index)
+  if (period.value === 'quarter') {
+    const start = Math.floor(month.value / 3) * 3
+    return [start, start + 1, start + 2]
+  }
+  return [month.value]
+})
+const monthKey = (index: number) => `${year}-${String(index + 1).padStart(2, '0')}`
+const title = computed(() => period.value === 'month' ? `Faturamento de ${MONTHS[month.value].toLowerCase()}`
+  : period.value === 'quarter' ? `Faturamento do ${Math.floor(month.value / 3) + 1}º trimestre de ${year}` : `Faturamento de ${year}`)
+const billing = computed(() => periodMonths.value.map(index => billingForMonth(store.state, tenantIds.value, monthKey(index), ownerFilter.value)))
 const goals = computed(() => store.state.salesGoals.filter(entry => tenantIds.value.includes(entry.tenantId) && entry.year === year))
-const companyGoal = computed(() => goals.value.find(entry => entry.tenantId === ui.activeTenantId))
-
-/** Faturado por competência: meta da versão aprovada contra notas elegíveis e conciliadas. */
-const months = computed(() => period.value === 'month' ? [month] : Array.from({ length: monthIndex + 1 }, (_, index) => `${year}-${String(index + 1).padStart(2, '0')}`))
-const billing = computed(() => months.value.map(value => billingForMonth(store.state, tenantIds.value, value, ownerFilter.value)))
-const goalValue = computed(() => billing.value.some(entry => entry.goal === null) && billing.value.every(entry => entry.goal === null) ? null : billing.value.reduce((sum, entry) => sum + (entry.goal ?? 0), 0))
+const approvedGoal = computed(() => billing.value.every(entry => entry.goal === null) ? null : billing.value.reduce((sum, entry) => sum + (entry.goal ?? 0), 0))
+const workingGoal = computed(() => goals.value.reduce((sum, goal) => sum + periodMonths.value.reduce((total, index) => total + goalForMonth(goal, index), 0), 0))
+const pending = computed(() => goals.value.some(entry => !entry.approvedBy))
 const actual = computed(() => billing.value.every(entry => entry.actual === null) ? null : billing.value.reduce((sum, entry) => sum + (entry.actual ?? 0), 0))
-const ratio = computed(() => goalValue.value && actual.value !== null ? actual.value / goalValue.value : null)
-const gap = computed(() => goalValue.value !== null && actual.value !== null ? Math.max(0, goalValue.value - actual.value) : null)
-const awaitingApproval = computed(() => goals.value.some(entry => !entry.approvedBy))
-const conquered = computed(() => conquestsIn(store.state, tenantIds.value, period.value === 'month' ? month : String(year), ownerFilter.value))
-const winRate = computed(() => won.value.length + lost.value.length ? Math.round(won.value.length / (won.value.length + lost.value.length) * 100) : 0)
-const sum = (list: Opportunity[], field: 'mrr' | 'value') => list.reduce((total, entry) => total + (entry[field] ?? 0), 0)
-const weighted = computed(() => open.value.reduce((total, entry) => total + (entry.mrr ?? 0) * entry.probability / 100, 0))
-const canApprove = computed(() => store.can('crm.meta.aprovar') && !!companyGoal.value && !companyGoal.value.approvedBy && companyGoal.value.savedBy !== ui.userName)
+const ratio = computed(() => approvedGoal.value && actual.value !== null ? actual.value / approvedGoal.value : null)
+const gap = computed(() => approvedGoal.value !== null && actual.value !== null ? Math.max(0, approvedGoal.value - actual.value) : null)
+const notes = computed(() => billing.value.reduce((sum, entry) => sum + entry.eligible.length, 0))
+const openOpportunities = computed(() => opportunities.value.filter(opportunityIsOpen))
+const openProposals = computed(() => {
+  const ids = new Set(opportunities.value.map(entry => entry.id))
+  return commercialProposals(store.state).filter(row => !!row.opportunityId && ids.has(row.opportunityId) && !!row.proposal && !row.proposal.cancelReason && !['Faturada', 'Cancelada', 'Recusada', 'Vencida'].includes(row.stage))
+})
+const conversion = computed(() => conversionOf(opportunities.value))
 const pct = (value: number | null) => value === null ? '—' : `${Math.round(value * 1000) / 10}%`
 
-const byStage = (stage: string) => scoped.value.filter(entry => entry.stage === stage && (entry.funnel ?? 'Produtos') === funnel.value)
-const funnelBands = computed(() => {
-  const list = stages.value
-  const counts = list.map(stage => byStage(stage).length)
-  const peak = Math.max(1, ...counts)
-  const last = list.length - 1
-  const half = counts.map((count, index) => {
-    const volume = count === 0 ? 0.18 : 0.42 + 0.58 * (count / peak)
-    const silhouette = 1 - (index / last) * 0.52
-    return volume * silhouette * 48
-  })
-  return list.map((stage, index) => {
-    const top = half[index]
-    const next = half[index + 1]
-    const bottom = next === undefined ? top * 0.62 : next > top ? top * 0.9 : Math.max(next, top * 0.72)
-    const cx = 50
-    return {
-      stage,
-      count: counts[index],
-      color: stageColors[index],
-      points: `${cx - top},0.6 ${cx + top},0.6 ${cx + bottom},19.4 ${cx - bottom},19.4`,
-    }
-  })
-})
-const byTemperature = (value: string) => opportunities.value.filter(opportunityIsOpen).filter(entry => (entry.temperature ?? 'Morno') === value && (!stageFocus.value || entry.stage === stageFocus.value))
-const pieStages = computed(() => stages.value.map((stage, index) => ({ stage, count: byStage(stage).length, color: stageColors[index] })).filter(entry => entry.count > 0))
-const pieTotal = computed(() => pieStages.value.reduce((total, entry) => total + entry.count, 0) || 1)
-const pieGradient = computed(() => {
-  if (!pieStages.value.length) return 'conic-gradient(#d5dbe6 0 100%)'
-  let cursor = 0
-  const stops = pieStages.value.map(entry => {
-    const start = cursor
-    cursor += entry.count / pieTotal.value * 100
-    return `${entry.color} ${start}% ${cursor}%`
-  })
-  return `conic-gradient(${stops.join(', ')})`
-})
-const attention = computed(() => open.value
-  .map(entry => ({ entry, signals: attentionOf(entry, today()) }))
-  .filter(row => row.signals.length)
-  .sort((a, b) => b.signals.length - a.signals.length || a.entry.expectedClose.localeCompare(b.entry.expectedClose)))
+/* Soluções Zontec. */
+const showSolutions = computed(() => tenantIds.value.includes(ZONTEC))
+const solutionOpen = computed(() => openOpportunities.value.filter(entry => funnelOf(entry) === 'Soluções'))
+const contracted = computed(() => periodMonths.value.reduce((sum, index) => sum + conquestsIn(store.state, tenantIds.value, monthKey(index), ownerFilter.value).mrr, 0))
 
-const myLink = computed(() => sellerLinkOf(store.state, ui.activeTenantId, ui.sessionUserId))
-const [thisWeek] = recentWeeks(1)
+/* Funil, temperatura e oportunidades. */
+const stages = computed(() => tenantIds.value.length === 1 && tenantIds.value[0] === ZONTEC ? SOLUTION_STAGES.filter(stage => stage !== 'Implantação') : PRODUCT_STAGES)
+const filtered = computed(() => opportunities.value.filter(entry => !temperature.value || (entry.temperature ?? 'Frio') === temperature.value))
+const funnelRows = computed(() => {
+  const rows = salesFunnel(filtered.value.filter(entry => stages.value === PRODUCT_STAGES ? funnelOf(entry) === 'Produtos' : funnelOf(entry) === 'Soluções'), stages.value)
+  const peak = Math.max(1, ...rows.map(row => row.count))
+  return rows.map((row, index) => {
+    const half = (row.count === 0 ? 0.18 : 0.42 + 0.58 * (row.count / peak)) * (1 - (index / Math.max(1, rows.length - 1)) * 0.52) * 48
+    const next = rows[index + 1]
+    const nextHalf = next ? (next.count === 0 ? 0.18 : 0.42 + 0.58 * (next.count / peak)) * (1 - ((index + 1) / Math.max(1, rows.length - 1)) * 0.52) * 48 : half * 0.62
+    const bottom = nextHalf > half ? half * 0.9 : Math.max(nextHalf, half * 0.72)
+    return { ...row, color: stageColors[index], points: `${50 - half},0.6 ${50 + half},0.6 ${50 + bottom},19.4 ${50 - bottom},19.4` }
+  })
+})
+const byTemperature = (value: OpportunityTemperature) => openOpportunities.value.filter(entry => (entry.temperature ?? 'Frio') === value)
+const attention = computed(() => attentionList(filtered.value, today()))
+const pendencyTone = (value: string) => value === 'Em dia' ? 'success' : value === 'Ação vencida' ? 'danger' : 'warning'
+const age = (entry: Opportunity) => entry.createdAt ? Math.max(0, Math.round((new Date(today()).getTime() - new Date(entry.createdAt.slice(0, 10)).getTime()) / 86400000)) : 0
 const untriaged = computed(() => canTeam.value && store.can('crm.carteira.gerir') ? partnersWithoutOwner(store.state).length : 0)
 
-function pickTemperature(value: OpportunityTemperature) {
-  temperature.value = temperature.value === value ? '' : value
-}
-function pickStage(stage: Opportunity['stage']) {
-  stageFocus.value = stageFocus.value === stage ? '' : stage
-}
-const goalSum = computed(() => goalMonths.value.reduce((total, value) => total + (Number(value) || 0), 0))
+/* Meta da empresa ativa. O grupo não grava meta: cada empresa grava a sua e o painel soma. */
+const companyGoal = computed(() => store.state.salesGoals.find(entry => entry.tenantId === ui.activeTenantId && entry.year === year))
+const canApprove = computed(() => store.can('crm.meta.aprovar') && !!companyGoal.value && !companyGoal.value.approvedBy && companyGoal.value.savedBy !== ui.userName)
+const frozen = computed(() => frozenMonths(year))
+const goalForm = reactive({ open: false, total: 0, months: [] as number[] })
 function editGoal() {
-  const current = companyGoal.value
-  goalMonths.value = current?.monthlyAmounts?.length === 12 ? [...current.monthlyAmounts] : splitSalesGoal(current?.amount ?? 0)
-  goalOpen.value = true
+  const goal = companyGoal.value
+  goalForm.months = Array.from({ length: 12 }, (_, index) => goal ? Math.round(goalForMonth(goal, index)) : 0)
+  goalForm.total = goalForm.months.reduce((sum, value) => sum + value, 0)
+  goalForm.open = true
 }
-function ratear() {
-  const total = Math.round(goalSum.value)
-  goalMonths.value = splitSalesGoal(total > 0 ? total : goalMonths.value.reduce((sum, value) => sum + (Number(value) || 0), 0))
+const goalSum = computed(() => goalForm.months.reduce((sum, value) => sum + (Number(value) || 0), 0))
+function spread() {
+  try {
+    goalForm.months = rateGoal(Number(goalForm.total) || 0, goalForm.months.map(value => Number(value) || 0), frozen.value)
+  } catch (error) {
+    ui.notify('error', 'Não foi possível ratear', error instanceof Error ? error.message : String(error))
+  }
 }
 function saveGoal() {
-  if (store.setSalesGoal(ui.activeTenantId, year, goalSum.value, goalMonths.value.map(value => Number(value) || 0))) goalOpen.value = false
+  if (store.saveSalesGoal(ui.activeTenantId, year, goalForm.months.map(value => Number(value) || 0))) goalForm.open = false
 }
-function approveGoal() {
-  store.approveSalesGoal(ui.activeTenantId, year)
-}
+const pick = (value: OpportunityTemperature) => { temperature.value = temperature.value === value ? '' : value }
 </script>
 
 <template>
-  <p v-if="temperature || stageFocus" class="notice">
-    Painel filtrado<template v-if="temperature"> por temperatura {{ temperature }}</template><template v-if="stageFocus"> na fase {{ stageFocus }}</template>.
-    <button type="button" class="link" @click="temperature = ''; stageFocus = ''">Limpar</button>
-  </p>
-
   <article class="card item-hero" data-tour="crm-goal">
     <div class="section-head" style="margin-top:0">
       <div>
-        <h2>Faturamento {{ period === 'month' ? `de ${monthNames[monthIndex].toLowerCase()}` : `de ${year}` }}</h2>
-        <p>Meta da versão aprovada contra as notas elegíveis e conciliadas, por competência{{ grouped ? ', somando as empresas do grupo' : '' }}. Conquista (aceite) é outra medida e aparece à parte.</p>
+        <h2>{{ title }}</h2>
+        <p>Notas autorizadas do cenário, com intercompany e cancelamentos excluídos{{ grouped ? '. O grupo soma as empresas; cada nota continua da sua empresa' : '' }}.</p>
       </div>
-      <div class="filter-row">
+      <div class="panel-controls">
+        <select v-if="canGroup" v-model="crmScope.groupId" class="filter" aria-label="Empresa"><option value="">{{ tenantName() }}</option><option v-for="group in store.state.economicGroups" :key="group.id" :value="group.id">{{ group.name }}</option></select>
+        <select v-if="period !== 'year'" v-model.number="month" class="filter" aria-label="Mês"><option v-for="(name, index) in MONTHS" :key="name" :value="index">{{ name }}</option></select>
         <div class="segmented">
           <button :class="{ active: period === 'month' }" @click="period = 'month'">Mensal</button>
+          <button :class="{ active: period === 'quarter' }" @click="period = 'quarter'">Trimestral</button>
           <button :class="{ active: period === 'year' }" @click="period = 'year'">Anual</button>
         </div>
-        <button class="button secondary small" @click="router.push('/crm/faturamento')">Ver competências e notas</button>
-        <button v-if="canApprove" class="button small" @click="approveGoal">Aprovar meta</button>
-        <button class="button secondary small" @click="editGoal"><Target :size="14" /> Definir meta</button>
+        <button v-if="canApprove" class="button small" @click="store.approveSalesGoal(ui.activeTenantId, year)">Aprovar meta</button>
+        <button class="button secondary small" @click="editGoal"><Target :size="14" /> Definir metas</button>
       </div>
     </div>
-    <p v-if="awaitingApproval" class="notice">Há meta gravada que ainda não foi aprovada por outra pessoa. Sem aprovação ela não mede o atingimento.</p>
+    <p v-if="pending" class="notice warning">Há meta gravada esperando a aprovação de outra pessoa. Até lá ela não mede o atingimento.</p>
     <div class="kpi-strip">
-      <div class="kpi" :class="ratio === null ? '' : ratio >= 1 ? 'success' : 'warning'"><span>Atingido</span><strong>{{ pct(ratio) }}</strong><small>{{ goalValue === null ? 'meta sem aprovação' : actual === null ? 'sem conciliação' : 'do faturado sobre a meta' }}</small></div>
-      <div class="kpi"><span>Meta aprovada</span><strong>{{ goalValue === null ? '—' : fmtCurrency(goalValue) }}</strong><small>{{ period === 'month' ? 'meta deste mês' : 'soma dos meses até agora' }}</small></div>
-      <div class="kpi"><span>Faturado</span><strong>{{ actual === null ? 'Sem conciliação' : fmtCurrency(actual) }}</strong><small>{{ actual === null ? 'não é o mesmo que zero' : `até ${fmtDate(billing[billing.length - 1].asOf)}` }}</small></div>
+      <div class="kpi"><span>Meta</span><strong>{{ approvedGoal === null ? (workingGoal ? fmtCurrency(workingGoal) : '—') : fmtCurrency(approvedGoal) }}</strong><small>{{ approvedGoal === null && workingGoal ? 'aguarda aprovação' : 'metas do período' }}</small></div>
+      <div class="kpi"><span>Faturado</span><strong>{{ actual === null ? 'Sem conciliação' : fmtCurrency(actual) }}</strong><small>{{ notes }} nota(s) com NF vinculada</small></div>
+      <div class="kpi warning"><span>Atingimento</span><strong>{{ pct(ratio) }}</strong><small>do faturado sobre a meta</small></div>
       <div class="kpi" :class="{ danger: (gap ?? 0) > 0 }"><span>Faltante</span><strong>{{ gap === null ? '—' : fmtCurrency(gap) }}</strong><small>para bater a meta</small></div>
-      <div class="kpi"><span>Conquistado</span><strong>{{ fmtCurrency(conquered.mrr) }}</strong><small>MRR · implantação {{ fmtCurrency(conquered.setup) }} · avulsa {{ fmtCurrency(conquered.oneOff) }} · {{ conquered.count }} conquista(s)</small></div>
-      <div class="kpi"><span>Em aberto</span><strong>{{ open.length }}</strong><small>{{ fmtCurrency(sum(open, 'mrr')) }} MRR · ponderado {{ fmtCurrency(weighted) }}</small></div>
-      <div class="kpi"><span>Win rate</span><strong>{{ winRate }}%</strong><small>{{ won.length }} conquistada(s) · {{ lost.length }} perdida(s)</small></div>
+      <div class="kpi"><span>Em aberto</span><strong>{{ fmtCurrency(openOpportunities.reduce((sum, entry) => sum + entry.value, 0)) }}</strong><small>{{ openOpportunities.length }} oportunidades · {{ openProposals.length }} propostas</small></div>
+      <div class="kpi"><span>Conversão</span><strong>{{ pct(conversion.rate) }}</strong><small>{{ conversion.won }} ganho(s) · {{ conversion.lost }} perdido(s)</small></div>
     </div>
   </article>
 
-  <EffortWeekCard v-if="myLink" :link="myLink" :week="thisWeek" title="Minha semana" data-tour="crm-week" />
-  <p v-if="untriaged" class="notice">{{ untriaged }} cliente(s) ativo(s) sem responsável na carteira. <RouterLink to="/crm/equipe" class="link">Fazer a triagem</RouterLink></p>
+  <article v-if="showSolutions" class="card" data-tour="crm-solutions">
+    <div class="section-head" style="margin-top:0"><div><h2>Soluções Zontec</h2><p>Mensalidade e implantação da trilha Soluções.</p></div></div>
+    <div class="kpi-strip" style="border-top:0; padding-top:0">
+      <div class="kpi"><span>MRR estimado em aberto</span><strong>{{ fmtCurrency(solutionOpen.reduce((sum, entry) => sum + (entry.mrr ?? 0), 0)) }}</strong><small>{{ solutionOpen.length }} oportunidade(s)</small></div>
+      <div class="kpi"><span>Implantação em aberto</span><strong>{{ fmtCurrency(solutionOpen.reduce((sum, entry) => sum + entry.value, 0)) }}</strong></div>
+      <div class="kpi"><span>MRR contratado</span><strong>{{ fmtCurrency(contracted) }}</strong><small>aceites do período</small></div>
+    </div>
+  </article>
+
+  <p v-if="untriaged" class="notice">{{ untriaged }} cliente(s) ativo(s) sem vendedor na carteira. <RouterLink to="/crm/equipe" class="link">Fazer a triagem</RouterLink></p>
 
   <div class="grid-equal">
     <article class="card">
-      <div class="section-head" style="margin-top:0"><div><h2>Funil de vendas</h2><p>Afunila de cima para baixo. A fase com mais oportunidades fica mais larga. Clique para filtrar.</p></div></div>
+      <div class="section-head" style="margin-top:0"><div><h2>Funil de vendas</h2><p>Quantidade e valor por fase{{ temperature ? `, só ${temperature.toLowerCase()}` : '' }}.</p></div></div>
       <div class="sales-funnel">
-        <button v-for="band in funnelBands" :key="band.stage" type="button" class="sales-funnel-row" :class="{ on: stageFocus === band.stage }" :aria-pressed="stageFocus === band.stage" @click="pickStage(band.stage)">
-          <span>{{ band.stage }}</span>
-          <svg viewBox="0 0 100 20" preserveAspectRatio="none" aria-hidden="true"><polygon :points="band.points" :fill="band.color" /></svg>
-          <b>{{ band.count }}</b>
-        </button>
+        <div v-for="row in funnelRows" :key="row.stage" class="sales-funnel-row">
+          <span>{{ row.stage }}</span>
+          <svg viewBox="0 0 100 20" preserveAspectRatio="none" aria-hidden="true"><polygon :points="row.points" :fill="row.color" /></svg>
+          <b>{{ row.count }}</b>
+          <small>{{ fmtCurrency(row.value) }}</small>
+        </div>
       </div>
     </article>
     <article class="card">
-      <div class="section-head" style="margin-top:0"><div><h2>Distribuição</h2><p>Quantidade por fase, no mesmo recorte do funil.</p></div></div>
-      <div class="pie-row">
-        <i class="pie" :style="{ background: pieGradient }" role="img" aria-label="Gráfico de pizza por fase"></i>
-        <ul class="pie-legend">
-          <li v-for="entry in pieStages" :key="entry.stage"><i :style="{ background: entry.color }"></i>{{ entry.stage }} <b>{{ entry.count }}</b></li>
-          <li v-if="!pieStages.length">Nenhuma oportunidade neste recorte.</li>
-        </ul>
+      <div class="section-head" style="margin-top:0"><div><h2>Temperatura</h2><p>Oportunidades em aberto. Clique para filtrar o funil e a lista.</p></div></div>
+      <div class="temp-grid">
+        <button v-for="value in CRM_TEMPERATURES" :key="value" type="button" class="temp-tile" :data-temp="value" :class="{ on: temperature === value }" :aria-pressed="temperature === value" @click="pick(value)">
+          <div><StatusBadge :value="value" /><small style="display:block; margin-top:4px">{{ byTemperature(value).length }} oportunidade(s)</small></div>
+          <strong>{{ fmtCurrency(byTemperature(value).reduce((sum, entry) => sum + entry.value, 0)) }}</strong>
+        </button>
       </div>
     </article>
   </div>
 
-  <article class="card">
-    <div class="section-head" style="margin-top:0"><div><h2>Temperatura</h2><p>Clique para filtrar o painel. Clique de novo para soltar.</p></div></div>
-    <div class="kpi-strip" style="border-top:0; padding-top:0">
-      <button v-for="value in CRM_TEMPERATURES" :key="value" type="button" class="kpi link" :class="{ active: temperature === value }" :aria-pressed="temperature === value" @click="pickTemperature(value)">
-        <span><StatusBadge :value="value" /></span>
-        <strong>{{ byTemperature(value).length }}</strong>
-        <small>{{ fmtCurrency(sum(byTemperature(value), 'mrr')) }} MRR</small>
-      </button>
-    </div>
-  </article>
-
   <article class="card flush" data-tour="crm-attention">
-    <div class="section-head"><div><h2>Precisa de atenção</h2><p>Em aberto sem status, sem próxima ação ou com o fechamento vencido.</p></div></div>
+    <div class="section-head"><div><h2>Oportunidades</h2><p>Em aberto, com a pendência primeiro{{ temperature ? `. Só ${temperature.toLowerCase()}` : '' }}.</p></div></div>
     <table class="dense">
-      <thead><tr><th>Oportunidade</th><th>Vendedor</th><th>Fase</th><th>Previsão</th><th>MRR</th><th>O que falta</th></tr></thead>
+      <thead><tr><th>Código</th><th>Oportunidade</th><th>Cliente</th><th>Vendedor</th><th>Fase</th><th>Previsão</th><th>Pendência</th><th>Empresa</th></tr></thead>
       <tbody>
-        <tr v-for="{ entry, signals } in attention" :key="entry.id" class="clickable" @click="router.push(`/crm/oportunidade/${entry.id}`)">
-          <td><span class="cell-main">{{ entry.title }}</span><span class="cell-sub">{{ entry.id }} · {{ store.partnerName(entry.partnerId) }}<template v-if="grouped"> · {{ tenantName(entry.tenantId) }}</template></span></td>
-          <td>{{ store.userName(entry.ownerId) }}</td>
-          <td><StatusBadge :value="entry.stage" /></td>
-          <td :class="{ 'risk-text': entry.expectedClose < today() }">{{ fmtDate(entry.expectedClose) }}</td>
-          <td>{{ fmtCurrency(entry.mrr ?? 0) }}</td>
-          <td><div class="flag-list"><span v-for="signal in signals" :key="signal" class="status warning">{{ signal }}</span></div></td>
-        </tr>
+        <template v-for="{ entry, pendency } in attention" :key="entry.id">
+          <tr class="clickable" :class="{ selected: expanded === entry.id }" @click="expanded = expanded === entry.id ? '' : entry.id">
+            <td><span class="code">{{ entry.id }}</span></td>
+            <td><span class="cell-main">{{ entry.title }}</span></td>
+            <td>{{ store.partnerName(entry.partnerId) }}</td>
+            <td>{{ store.userName(entry.ownerId) }}</td>
+            <td><StatusBadge :value="entry.stage" /></td>
+            <td :class="{ 'risk-text': entry.expectedClose < today() }">{{ fmtDate(entry.expectedClose) }}</td>
+            <td><StatusBadge :value="pendency" :tone="pendencyTone(pendency)" /></td>
+            <td>{{ tenantName(entry.tenantId) }}</td>
+          </tr>
+          <tr v-if="expanded === entry.id" class="expand-row">
+            <td colspan="8">
+              <div class="expand-grid">
+                <div><span>Status</span>{{ entry.statusNote || 'Em andamento' }}</div>
+                <div><span>Tempo em aberto</span>{{ age(entry) }} dias<template v-if="entry.createdAt">, desde {{ fmtDate(entry.createdAt) }}</template></div>
+                <div><span>Valor</span>{{ fmtCurrency(entry.value) }}</div>
+                <div><span>Próxima ação</span>{{ nextActionOf(entry)?.text ?? '—' }}<template v-if="nextActionOf(entry)"> · {{ fmtDate(nextActionOf(entry)!.at) }}</template></div>
+                <div><span>Pendência</span><StatusBadge :value="pendency" :tone="pendencyTone(pendency)" /></div>
+                <div><span>Cliente · vendedor</span>{{ store.partnerName(entry.partnerId) }} · {{ store.userName(entry.ownerId) }}</div>
+              </div>
+              <div class="filter-row" style="justify-content:flex-end"><button class="button small" @click.stop="router.push(`/crm/oportunidade/${entry.id}`)">Abrir oportunidade</button></div>
+            </td>
+          </tr>
+        </template>
       </tbody>
     </table>
-    <p v-if="!attention.length" class="empty-note">Nada pendente neste recorte.</p>
+    <p v-if="!attention.length" class="empty-note">Nenhuma oportunidade em aberto neste recorte.</p>
   </article>
 
-  <BaseModal :open="goalOpen" :title="`Meta de ${year}`" :subtitle="`Vale para ${tenantName()}. Depois de gravada, outra pessoa precisa aprovar. O ano começa rateado por igual e cada mês pode mudar.`" width="640px" @close="goalOpen = false">
-    <div class="field">
-      <label>Soma do ano</label>
-      <strong>{{ fmtCurrency(goalSum) }}</strong>
-      <button type="button" class="button secondary small" @click="ratear">Ratear igualmente</button>
-    </div>
+  <p class="more-readings">
+    Outras leituras:
+    <RouterLink to="/crm/faturamento">Faturamento por competência</RouterLink>
+    <RouterLink to="/crm/canais">Canais</RouterLink>
+    <RouterLink v-if="canTeam" to="/crm/equipe">Equipe</RouterLink>
+  </p>
+
+  <BaseModal :open="goalForm.open" :title="`Meta de ${year}`" subtitle="Cada empresa grava a sua meta; o grupo só soma. Depois de gravada, outra pessoa aprova." width="660px" @close="goalForm.open = false">
     <div class="form-grid">
-      <div v-for="(name, index) in monthNames" :key="name" class="field">
+      <div class="field"><label>Empresa</label><input :value="tenantName()" disabled /></div>
+      <div class="field">
+        <label>Soma do ano</label>
+        <input v-model.number="goalForm.total" type="number" min="0" style="font: 700 18px Outfit" />
+        <small>Os meses abaixo somam {{ fmtCurrency(goalSum) }}.</small>
+      </div>
+    </div>
+    <div class="filter-row" style="margin:4px 0 12px"><button type="button" class="button secondary small" :disabled="frozen >= 12" @click="spread">Ratear igualmente</button><span class="cell-sub">Divide a soma entre os meses que ainda não passaram.</span></div>
+    <div class="form-grid">
+      <div v-for="(name, index) in MONTHS" :key="name" class="field goal-month" :class="{ frozen: index < frozen }">
         <label>{{ name }}</label>
-        <input v-model.number="goalMonths[index]" type="number" min="0" />
+        <input v-model.number="goalForm.months[index]" type="number" min="0" :disabled="index < frozen" />
+        <small v-if="index < frozen">Congelada</small>
       </div>
     </div>
     <template #footer>
-      <button class="button secondary" @click="goalOpen = false">Cancelar</button>
-      <button class="button" :disabled="!(goalSum > 0)" @click="saveGoal">Gravar meta</button>
+      <button class="button secondary" @click="goalForm.open = false">Cancelar</button>
+      <button class="button" :disabled="!(goalSum > 0) || frozen >= 12" @click="saveGoal">Gravar meta</button>
     </template>
   </BaseModal>
 </template>

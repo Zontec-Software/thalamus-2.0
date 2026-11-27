@@ -1,8 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { CheckCircle2 } from 'lucide-vue-next'
+import BaseModal from '../components/BaseModal.vue'
 import { hasFullAccess } from '../domain/access'
+import { pendencyOf, taskRows } from '../domain/commercial'
+import { today } from '../domain/engine'
 import { missingProfile } from '../domain/organization'
 import { allocationOf } from '../domain/budget'
 import { opportunityIsOpen } from '../domain/enterprise'
@@ -10,6 +13,7 @@ import { useErpStore } from '../stores/erp'
 import { useUiStore } from '../stores/ui'
 import type { Role } from '../types/domain'
 import { fmtDate } from '../utils/format'
+import ActivityEvidenceModal from './crm/ActivityEvidenceModal.vue'
 
 interface Task {
   id: string
@@ -26,6 +30,11 @@ const store = useErpStore()
 const ui = useUiStore()
 const router = useRouter()
 const area = ref<'Todas' | Role>('Todas')
+const completing = reactive({ opportunityId: '', activityId: '' })
+const correcting = reactive({ id: '', note: '', reason: '' })
+function correct() {
+  if (store.correctEffort(correcting.id, correcting.note)) Object.assign(correcting, { id: '', note: '', reason: '' })
+}
 
 const tasks = computed<Task[]>(() => {
   const list: Task[] = []
@@ -68,14 +77,27 @@ const tasks = computed<Task[]>(() => {
   for (const maintenance of s.maintenanceOrders.filter(entry => entry.status !== 'Concluída')) {
     list.push({ id: maintenance.id, owner: 'Manutenção', title: `${maintenance.id} · ${maintenance.description}`, detail: `${s.assets.find(asset => asset.id === maintenance.assetId)?.name} · ${maintenance.type}`, urgent: maintenance.type === 'Corretiva', action: maintenance.status === 'Aberta' ? 'Iniciar' : 'Concluir', run: () => store.advanceMaintenance(maintenance.id) })
   }
-  for (const opportunity of s.opportunities.filter(opportunityIsOpen)) {
-    list.push({ id: opportunity.id, owner: 'Comercial', title: opportunity.nextAction, detail: `${store.partnerName(opportunity.partnerId)} · ${opportunity.title}`, action: 'Abrir oportunidade', run: () => router.push(`/crm/oportunidade/${opportunity.id}`) })
+  const seller = hasFullAccess(ui.role) ? '' : ui.sessionUserId
+  const opportunities = s.opportunities.filter(entry => (entry.tenantId ?? ui.activeTenantId) === ui.activeTenantId)
+  for (const row of taskRows(s, opportunities, seller, today())) {
+    const where = `${row.source} · ${store.partnerName(row.opportunity.partnerId)}`
+    const openOpportunity = () => router.push(`/crm/oportunidade/${row.opportunity.id}`)
+    if (row.situation === 'Devolvida' && row.effortId) {
+      const record = s.effortRecords.find(entry => entry.id === row.effortId)
+      if (record?.ownerId === ui.sessionUserId) list.push({ id: `ret-${record.id}`, owner: 'Comercial', title: `Corrigir registro: ${row.title}`, detail: `${where} · devolvido: ${row.returnReason ?? 'sem motivo'}`, urgent: true, action: 'Corrigir', run: () => Object.assign(correcting, { id: record.id, note: record.note, reason: record.reason ?? '' }), open: openOpportunity })
+    } else if (row.kind === 'ação' && row.activity && !row.activity.done && opportunityIsOpen(row.opportunity)) {
+      const activityId = row.activity.id
+      list.push({ id: activityId, owner: 'Comercial', title: row.title, detail: `${where} · ${row.type} · ${row.situation === 'Vencida' ? 'venceu' : 'prazo'} ${fmtDate(row.due)} · ${row.responsible}`, urgent: row.situation === 'Vencida', action: 'Concluir', run: () => Object.assign(completing, { opportunityId: row.opportunity.id, activityId }), open: openOpportunity })
+    }
+  }
+  for (const entry of opportunities.filter(opportunityIsOpen).filter(entry => !seller || entry.ownerId === seller)) {
+    if (pendencyOf(entry, today()) === 'Sem próxima ação') list.push({ id: `next-${entry.id}`, owner: 'Comercial', title: `Definir a próxima ação de ${entry.id}`, detail: `${store.partnerName(entry.partnerId)} · ${entry.title}`, action: 'Abrir oportunidade', run: () => router.push(`/crm/oportunidade/${entry.id}`) })
   }
   for (const demand of s.demands.filter(entry => entry.status === 'Aberta')) {
     list.push({ id: demand.id, owner: demand.assigneeRole, title: `Atender ${demand.id}`, detail: `${demand.description} · origem ${demand.origin}`, urgent: demand.priority === 'Urgente', action: 'Ver demanda', run: () => ui.openRecord('demand', demand.id) })
   }
   for (const proposal of s.proposals.filter(entry => entry.status === 'Enviada')) {
-    list.push({ id: proposal.id, owner: 'Comercial', title: `Cobrar retorno da ${proposal.id}`, detail: `${store.partnerName(proposal.partnerId)} · válida até ${fmtDate(proposal.validUntil)}`, action: 'Abrir proposta', run: () => ui.openRecord('proposal', proposal.id) })
+    list.push({ id: proposal.id, owner: 'Comercial', title: `Cobrar retorno da ${proposal.id}`, detail: `${store.partnerName(proposal.partnerId)} · válida até ${fmtDate(proposal.validUntil)}`, action: 'Abrir proposta', run: () => router.push(`/pedidos/proposta/${proposal.id}`) })
   }
   for (const project of s.projects.filter(entry => entry.status !== 'Concluído')) {
     const late = project.milestones.find(entry => !entry.done && entry.dueDate < '2026-10-15')
@@ -134,4 +156,10 @@ const areas = computed(() => {
       </div>
     </div>
   </article>
+
+  <ActivityEvidenceModal :open="!!completing.activityId" :opportunity-id="completing.opportunityId" :activity-id="completing.activityId" @close="Object.assign(completing, { opportunityId: '', activityId: '' })" />
+  <BaseModal :open="!!correcting.id" title="Corrigir registro devolvido" :subtitle="correcting.reason ? `Motivo da supervisão: ${correcting.reason}` : ''" width="520px" @close="correcting.id = ''">
+    <div class="field"><label>Registro corrigido</label><textarea v-model="correcting.note" rows="4"></textarea></div>
+    <template #footer><button class="button secondary" @click="correcting.id = ''">Cancelar</button><button class="button" :disabled="!correcting.note.trim()" @click="correct">Reenviar para conferência</button></template>
+  </BaseModal>
 </template>

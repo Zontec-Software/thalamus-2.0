@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ChevronRight, Mail, MapPin, Phone, Plus, Search, UserRound } from 'lucide-vue-next'
+import { ChevronRight, FileText, Mail, MapPin, Paperclip, Phone, Plus, Search, Trash2, UserRound, X } from 'lucide-vue-next'
 import CrumbBack from '../components/CrumbBack.vue'
 import BaseModal from '../components/BaseModal.vue'
 import StatusBadge from '../components/StatusBadge.vue'
@@ -98,6 +98,23 @@ const portraits = computed(() => partner.value ? homologationsOf(store.state, pa
 const pendingAbc = computed(() => partner.value?.abcSuggestions.filter(entry => entry.status === 'Pendente') ?? [])
 const canDecideAbc = computed(() => ui.role === 'Comercial' || ui.role === 'Admin')
 const show = (role: PartnerRoleName) => !!partner.value?.roles.includes(role)
+
+const patterns = computed(() => partner.value?.patterns ?? [])
+const sendingPattern = ref('')
+const readFile = (file: File) => new Promise<{ name: string; mime: string; size: number; dataUrl?: string }>(resolve => {
+  const reader = new FileReader()
+  reader.onload = () => resolve({ name: file.name, mime: file.type, size: file.size, dataUrl: file.size < 400_000 ? String(reader.result) : undefined })
+  reader.readAsDataURL(file)
+})
+async function pickPatternFiles(patternId: string, event: Event) {
+  const input = event.target as HTMLInputElement
+  if (!partner.value || !input.files?.length) return
+  sendingPattern.value = patternId
+  const files = await Promise.all(Array.from(input.files).map(readFile))
+  input.value = ''
+  store.addPatternFiles(partner.value.id, patternId, files)
+  sendingPattern.value = ''
+}
 const blankNote = 'Opcional. Com o CNPJ completo, o nome, o estado e a cidade vêm da Receita.'
 const sameDocument = (next: string, previous: string) => next.trim() === previous.trim() || (onlyDigits(next).length >= 11 && onlyDigits(next) === onlyDigits(previous))
 const masterCountry = () => master.origin === 'Brasil' ? 'Brasil' : master.country.trim()
@@ -521,6 +538,21 @@ function inactivate(reason: string) {
             <article class="metric"><div class="metric-head">Ticket médio</div><strong class="pending-value">Sem fórmula</strong><small>Não é publicado enquanto Vendas não definir a conta.</small></article>
             <article class="metric"><div class="metric-head">Classe ABC</div><strong>{{ partner.abcClass ?? '—' }}</strong><small>{{ partner.abcClass ? `Decidida por ${partner.abcDecidedBy}.` : 'Sem histórico suficiente.' }} Sozinha, não libera crédito, desconto nem condição.</small></article>
           </section>
+          <div class="partner-h-row"><h3 class="partner-h">Padrões de personalização</h3><button class="button secondary small" @click="store.addPartnerPattern(partner.id)"><Plus :size="13" /> Padrão</button></div>
+          <div class="info-cards">
+            <div v-for="pattern in patterns" :key="pattern.id" class="info-card">
+              <strong>{{ pattern.name }}<button class="icon-plain" :title="`Excluir ${pattern.name}`" @click="store.removePartnerPattern(partner.id, pattern.id)"><Trash2 :size="14" /></button></strong>
+              <span v-for="file in pattern.files" :key="file.id">
+                <FileText :size="12" />
+                <a v-if="file.dataUrl" :href="file.dataUrl" :download="file.name" target="_blank" rel="noopener">{{ file.name }}</a>
+                <template v-else>{{ file.name }}</template>
+                <button class="icon-plain" :title="`Remover ${file.name}`" @click="store.removePatternFile(partner.id, pattern.id, file.id)"><X :size="12" /></button>
+              </span>
+              <span v-if="!pattern.files.length" class="cell-sub">Nenhum arquivo inserido.</span>
+              <label class="button secondary small"><Paperclip :size="13" /> {{ sendingPattern === pattern.id ? 'Enviando…' : 'Inserir arquivos' }}<input type="file" multiple hidden :disabled="sendingPattern === pattern.id" @change="pickPatternFiles(pattern.id, $event)" /></label>
+            </div>
+            <p v-if="!patterns.length" class="empty-note">Nenhum padrão. A proposta escolhe um padrão por produto.</p>
+          </div>
           <h3 class="partner-h">Pedidos</h3>
           <div v-if="sales.orders.length" class="table-scroll">
             <table class="dense">

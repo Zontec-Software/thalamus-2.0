@@ -27,6 +27,10 @@ export interface NavItem {
   bar?: boolean
   /** Consulta que distingue duas portas da mesma tela. */
   query?: Record<string, string>
+  /** Só a rota exata é do item; o que está abaixo dela pertence a outro. */
+  exact?: boolean
+  /** Outras rotas que ficam sob este item do menu. */
+  also?: string[]
 }
 
 export interface NavGroup {
@@ -49,13 +53,11 @@ export const AREAS: Area[] = [
   {
     id: 'comercial', band: 'cadeia', label: 'Comercial', description: 'Do primeiro contato ao pedido fechado.', icon: IconComercial,
     groups: [
-      { label: 'Relacionamento', items: [
-        { label: 'Clientes', to: '/parceiros', query: { origem: 'comercial' }, icon: Handshake, module: 'Parceiros', home: true, hint: 'Quem compra da empresa. O cadastro é o mesmo dos fornecedores.' },
-        { label: 'CRM', to: '/crm', icon: Users, module: 'CRM', home: true, hint: 'Painel e oportunidades' },
-      ] },
-      { label: 'Venda', items: [
-        { label: 'Pedidos de venda', to: '/pedidos', icon: IconPedido, module: 'Vendas', home: true, hint: 'Pedidos nascidos da proposta aceita' },
-      ] },
+      { label: 'Comercial', items: [
+        { label: 'Painel', to: '/crm', exact: true, also: ['/crm/faturamento', '/crm/canais', '/crm/equipe'], icon: Gauge, module: 'CRM', home: true, hint: 'Meta, faturamento, funil e o que pede atenção' },
+        { label: 'CRM', to: '/crm/oportunidades', also: ['/crm/funil', '/crm/agenda', '/crm/oportunidade'], icon: Users, module: 'CRM', home: true, hint: 'As oportunidades e as propostas' },
+        { label: 'Pedidos', to: '/pedidos', icon: IconPedido, module: 'Vendas', home: true, hint: 'As propostas comerciais, da enviada até a nota' },
+        { label: 'Clientes', to: '/clientes', icon: Handshake, module: 'Parceiros', home: true, hint: 'Quem compra da empresa. O cadastro é o mesmo dos fornecedores.' },      ] },
     ],
   },
   {
@@ -169,6 +171,10 @@ export const ROUTE_MODULE: Record<string, string | undefined> = Object.fromEntri
 
 export const owns = (to: string | undefined, path: string) => !!to && (path === to || path.startsWith(`${to}/`))
 
+/** A rota pertence ao item do menu: a dele, a de baixo (salvo `exact`) e as de `also`. */
+export const ownsItem = (item: NavItem, path: string) =>
+  (item.exact ? !!item.to && path === item.to : owns(item.to, path)) || !!item.also?.some(to => owns(to, path))
+
 export function navTarget(item: NavItem) {
   if (!item.to) return '/'
   return item.query ? { path: item.to, query: item.query } : item.to
@@ -195,17 +201,17 @@ export function areaDestination(area: Area, can: (module?: string) => boolean): 
 export const areaOf = (path: string, origin?: string) => {
   const hub = path.match(/^\/area\/([^/]+)/)?.[1]
   if (hub) return AREAS.find(area => area.id === hub)
-  const owners = AREAS.filter(area => area.groups.some(group => group.items.some(item => owns(item.to, path))))
+  const owners = AREAS.filter(area => area.groups.some(group => group.items.some(item => ownsItem(item, path))))
   return owners.find(area => area.id === origin) ?? owners[0]
 }
 
-export const moduleOf = (path: string) => NAVIGATION.flatMap(group => group.items).find(item => owns(item.to, path))?.module
+export const moduleOf = (path: string) => NAVIGATION.flatMap(group => group.items).find(item => ownsItem(item, path))?.module
 
 /** Rótulo curto da tela ativa, para a guia do navegador. Na raiz do módulo usa o nome da barra. */
 export function screenLabel(path: string, metaTitle?: string): string | undefined {
   if (path === '/' || path === '') return undefined
   const matches = NAVIGATION.flatMap(group => group.items)
-    .filter((entry): entry is NavItem & { to: string } => !!entry.to && owns(entry.to, path))
+    .filter((entry): entry is NavItem & { to: string } => !!entry.to && ownsItem(entry, path))
     .sort((a, b) => b.to.length - a.to.length)
   const nav = matches[0]
   if (!nav) return metaTitle

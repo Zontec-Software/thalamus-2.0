@@ -561,6 +561,10 @@ export interface SalesOrder {
   externalKey?: string
   /** Dono da conta no momento da venda. A venda por canal não troca o dono. */
   accountOwnerId?: string
+  fiscalScenario?: FiscalScenario
+  transport?: ProposalTransport
+  /** Personalização do cliente por produto, copiada da proposta no aceite. */
+  customizations?: { itemId: string; pattern: string }[]
 }
 
 export interface Shipment {
@@ -1071,7 +1075,11 @@ export interface PartnerContact {
 
 export interface PartnerAddress {
   purpose: AddressPurpose
+  /** Rua ou avenida. */
   line: string
+  number?: string
+  district?: string
+  zip?: string
   city: string
   state: string
 }
@@ -1113,6 +1121,24 @@ export interface PartnerOwnership {
   by?: string
 }
 
+export interface PartnerPatternFile {
+  id: string
+  name: string
+  size: number
+  mime?: string
+  at: string
+  /** Conteúdo só nesta demonstração, e só abaixo do limite. */
+  dataUrl?: string
+}
+
+/** Arte ou padrão de personalização do cliente (logotipo, cor, gravação). A proposta escolhe um por linha. */
+export interface PartnerPattern {
+  id: string
+  /** Nome curto escolhido na proposta. Nasce como "Padrão 1", "Padrão 2". */
+  name: string
+  files: PartnerPatternFile[]
+}
+
 export interface BusinessPartner {
   id: string
   personType: 'Física' | 'Jurídica'
@@ -1131,6 +1157,10 @@ export interface BusinessPartner {
   vertical?: string
   contact: string
   email: string
+  /** Telefone do contato principal, espelhado como o e-mail. */
+  phone?: string
+  /** Empresa do grupo que atende o cliente (Parceria). O cadastro é um só; o lançamento continua da empresa. */
+  partnershipTenantId?: string
   status: EntityStatus
   origin: string
   createdAt: string
@@ -1144,6 +1174,8 @@ export interface BusinessPartner {
   abcDecidedBy?: string
   abcDecidedAt?: string
   abcSuggestions: AbcSuggestion[]
+  /** Padrões de personalização do papel Cliente. */
+  patterns?: PartnerPattern[]
 }
 
 export interface ProductRevision {
@@ -1339,6 +1371,9 @@ export interface CrmActivity {
   details?: string
   /** Setor que recebe a tarefa. */
   sector?: string
+  /** Pessoa que faz a tarefa. Sem isto, o vendedor da oportunidade. */
+  assigneeId?: string
+  assigneeName?: string
   attachments?: ActivityAttachment[]
   calendar?: ActivityCalendar
   createdBy?: string
@@ -1357,14 +1392,15 @@ export interface NewActivityInput {
   at: string
   details?: string
   sector?: string
+  assigneeId?: string
   attachments?: NewActivityFile[]
 }
 
-export type OpportunityStage = 'Novo contato' | 'Qualificação' | 'Levantamento' | 'Proposta' | 'Negociação' | 'Ganho' | 'Perdido'
+export type OpportunityStage = 'Novo contato' | 'Levantamento' | 'Qualificação' | 'Proposta' | 'Ganho' | 'Perdido'
   | 'Prospecção' | 'Discovery' | 'Cálculo de custo' | 'Demonstração' | 'Conquistado' | 'Implantação'
 /** Cada trilha tem as suas fases. Produtos Roboflex e Soluções Zontec. */
 export type OpportunityFunnel = 'Produtos' | 'Soluções'
-export type SalesChannel = 'Direto' | 'Integrador' | 'Revenda' | 'Mercado Livre'
+export type SalesChannel = 'Direto' | 'Integrador' | 'Revenda' | 'Mercado Livre' | 'Representante'
 export type ActivityOrigin = 'manual' | 'mcp'
 export type ActivityProvider = 'agenda' | 'meet'
 
@@ -1455,6 +1491,10 @@ export interface Opportunity {
   discovery?: OpportunityDiscovery
   implementation?: OpportunityImplementation
   channel?: SalesChannel
+  /** Solução proposta ao cliente, em texto, ao lado da motivação. */
+  solution?: string
+  /** Nasceu de uma proposta criada direto em Propostas comerciais, sem oportunidade antes. */
+  directProposal?: boolean
 }
 
 export interface ProposalLine {
@@ -1463,6 +1503,21 @@ export interface ProposalLine {
   description: string
   quantity: number
   unitPrice: number
+  /** Padrão de personalização do cliente aplicado à linha. Sem isto, a linha segue sem personalização. */
+  patternId?: string
+}
+
+export type FiscalScenario = '1 - Venda direta' | '2 - Venda indireta'
+export type FreightType = '1 - Contratação' | '3 - Transporte próprio' | '9 - Sem ocorrência'
+
+/** Transporte combinado na proposta. Segue para o pedido e para a expedição. */
+export interface ProposalTransport {
+  carrier?: string
+  freightType?: FreightType
+  packaging?: string
+  grossWeightKg?: number
+  netWeightKg?: number
+  volumes?: number
 }
 
 export interface Proposal {
@@ -1492,7 +1547,20 @@ export interface Proposal {
   mrr?: number
   /** Contrato de locação criado no aceite de uma oportunidade de locação. */
   rentalContractId?: string
+  /** Cenário fiscal da venda. A nota sai no Omie; aqui só se informa. */
+  fiscalScenario?: FiscalScenario
+  transport?: ProposalTransport
+  /** Previsão de faturamento combinada. A nota sai no Omie. */
+  billingForecast?: string
+  /** Canal da venda. Sem isto, o da oportunidade. */
+  channel?: SalesChannel
+  /** Etapa escolhida na página da proposta. Sem isto, a etapa vem do pedido. */
+  salesStage?: ProposalSalesStage
+  /** Nota gerada ao marcar Faturada, quando o pedido ainda não tem nota. Simulação até a integração com o Omie. */
+  invoiceNumber?: string
 }
+
+export type ProposalSalesStage = 'Enviada' | 'Aprovada' | 'Em planejamento' | 'Em produção' | 'Expedição' | 'Faturada'
 
 export type ProposalStatus = 'Rascunho' | 'Em aprovação' | 'Enviada' | 'Aceita' | 'Recusada' | 'Vencida' | 'Cancelada'
 

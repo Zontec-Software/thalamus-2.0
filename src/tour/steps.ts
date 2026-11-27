@@ -33,6 +33,8 @@ export const ORDER_DRAWER_TOUR: TourStep[] = [
 export function tourKey(path: string): string {
   if (path.startsWith('/produtos/item/')) return '/produtos/item'
   if (path.startsWith('/crm/oportunidade/')) return '/crm/oportunidade'
+  if (path.startsWith('/pedidos/proposta/')) return '/pedidos/proposta'
+  if (path.startsWith('/clientes/') && path.length > '/clientes/'.length) return '/clientes/ficha'
   if (path.startsWith('/postos')) return '/postos'
   if (path.startsWith('/servicos')) return '/servicos'
   if (path.startsWith('/parceiros')) return '/parceiros'
@@ -66,10 +68,23 @@ export const PAGE_TOURS: Record<string, TourStep[]> = {
     t('role', 'Visualização de perfil', 'O Admin pode conferir a interface de outro perfil sem alterar os acessos da pessoa.'),
   ],
   '/pedidos': [
-    t('sync-omie', 'Pedidos vêm do Omie', 'Pedidos aprovados no Omie são importados aqui. Cliente, produto, quantidade e prazo chegam prontos.'),
-    t('op-legend', 'Dois tipos de OP', 'Todo case gera OPs de dois tipos. A de injeção fabrica a peça plástica na máquina. A de montagem junta essas peças no case do cliente. Elas não são a mesma coisa.'),
-    t('orders-table', 'Abra o pedido', 'Clique na linha. No painel, as OPs de injeção ficam no grupo azul e a OP de montagem no grupo verde, cada uma com a peça ou o case que produz.'),
-    t('plan-btn', 'Planejar com um clique', 'O sistema olha a estrutura: produto fabricado na injetora em falta vira OP de injeção; matéria-prima em falta vira requisição; o case vira a OP de montagem.'),
+    t('orders-table', 'Um documento por linha', 'Proposta e pedido são a mesma coisa: cada versão enviada é uma linha, que segue de Enviada até Faturada. Clique para abrir a página da proposta.'),
+    t('new-proposal', 'Nova proposta', 'Escolha o cliente e os itens. A proposta já nasce enviada e ganha uma oportunidade na fase Proposta, para contar no funil.'),
+  ],
+  '/pedidos/proposta': [
+    t('prop-header', 'A proposta e o pedido', 'Cliente, vendedor e a oportunidade de origem no topo. Cancelar vale em qualquer etapa e pede o motivo.'),
+    t('prop-stages', 'Etapas', 'Clique numa etapa para mudar. Aprovada cria o pedido, Em planejamento manda para Operações e Faturada gera a nota. Voltar pede justificativa.'),
+    t('prop-summary', 'Resumo', 'Total, desconto, nota fiscal e entrega prevista. A nota aparece quando a proposta chega em Faturada.'),
+    t('prop-items', 'Itens', 'Editar gera uma nova versão. Depois de Aprovada, editar cancela o pedido e reabre a oportunidade; depois do planejamento, volte a etapa ou cancele.'),
+    t('prop-transport', 'Transporte', 'Espécie e pesos vêm dos itens até alguém mudar. Transportadora e frete ficam editáveis até o cancelamento.'),
+  ],
+  '/clientes': [
+    t('record-list', 'Clientes', 'A busca procura em todas as colunas. Cadastro incompleto aparece na linha do cliente.'),
+    t('new-record', 'Novo parceiro', 'Pessoa jurídica consulta o CNPJ e preenche razão social, endereço e segmento.'),
+  ],
+  '/clientes/ficha': [
+    t('client-header', 'Ficha do cliente', 'Classe, segmento e vendedor mudam aqui. O ticket médio sai dos pedidos faturados.'),
+    t('client-tabs', 'Abas', 'Cadastro, personalização, relação comercial e histórico.'),
   ],
   '/produtos': [
     t('product-side', 'As abas do módulo', 'Portfólio e Classificação ficam na faixa do topo. Ações reúne o que o seu perfil pode fazer agora: completar cadastro, homologar, revisar estrutura, fiscal ou mudança. O número é a quantidade dessas pendências. Ao abrir um produto, estas abas somem e as seções da ficha entram na mesma faixa.'),
@@ -100,7 +115,7 @@ export const PAGE_TOURS: Record<string, TourStep[]> = {
   '/parceiros': [
     t('partner-idea', 'Um cadastro, dois papéis', 'Cliente e fornecedor não são fichas separadas. O parceiro guarda os dados gerais uma vez. Cada papel tem o próprio perfil e a própria situação.'),
     t('new-partner', 'Novo parceiro', 'Escolha Cliente, Fornecedor, Transportadora ou mais de um. O documento repetido é avisado antes de criar outro registro. Sem papel, o cadastro fica em cadastro.', 'close'),
-    t('partner-list', 'Perfis depois de abrir', 'Clique em um parceiro para abrir a página dele, com as abas Cadastro, Contatos e endereços, Cliente, Fornecedor e Histórico. A aba Cliente mostra a base de vendas e a classe ABC. O do fornecedor mostra os recebimentos e o retrato da homologação. Ticket médio e nota não têm fórmula definida, então o número não é publicado.'),
+    t('partner-list', 'Perfis depois de abrir', 'Clique em um parceiro para abrir a página dele, com as abas Cadastro, Contatos e endereços, Cliente, Fornecedor e Histórico. A aba Cliente mostra a base de vendas, a classe ABC e os padrões de personalização que a proposta usa. O do fornecedor mostra os recebimentos e o retrato da homologação. Ticket médio e nota não têm fórmula definida, então o número não é publicado.'),
   ],
   '/pessoas': [
     t('people-areas', 'Cinco abas', 'Colaboradores, Admissão e Desligamento cuidam das pessoas. Organograma e Cargos cuidam da estrutura. A pessoa ocupa uma posição. O cargo é o dessa vaga.'),
@@ -138,20 +153,17 @@ export const PAGE_TOURS: Record<string, TourStep[]> = {
     t('demand-links', 'Origem, categoria e período', 'A origem abre a OP, o chamado ou o projeto. O pedido e o orçamento mostram a categoria, o mês e o saldo que esta demanda consome.', 'demand'),
   ],
   '/crm': [
-    t('crm-areas', 'As áreas do CRM', 'Painel, Oportunidades, Minhas tarefas, Faturamento e Canais. A supervisão também vê Equipe. Trilha, solução, vendedor e grupo, à direita, filtram as telas.'),
+    t('crm-areas', 'Painel e CRM', 'O menu tem Painel, CRM, Pedidos e Clientes. Aqui no Painel você alterna entre Resumo, Faturamento e Canais; a supervisão também vê Equipe. O CRM abre direto nas oportunidades e Minhas tarefas fica no botão do topo. Trilha, solução, vendedor e grupo, à direita, filtram as telas.'),
     t('crm-goal', 'Meta é faturamento', 'O realizado vem das notas fiscais do Omie por competência: só nota autorizada, conciliada, sem duplicata nem intercompany e até a data de corte. A meta só vale depois de aprovada por outra pessoa. Sem conciliação aparece como tal, nunca como zero.'),
     t('crm-week', 'Minha semana', 'Quatro indicadores do seu perfil, de segunda a domingo. A semana é verde com três deles. Registro em conferência ou devolvido não conta até a supervisão decidir ou você corrigir.'),
     t('crm-attention', 'Precisa de atenção', 'Oportunidades sem status, sem próxima ação ou com fechamento vencido. Clique para abrir a ficha e resolver.'),
   ],
   '/crm/oportunidades': [
-    t('record-list', 'Todas as oportunidades', 'Uma pesquisa só, em qualquer coluna ou situação. A descrição da linha é temperatura, cliente, ticket e fase. Clique abre um cartão com flag, ticket, CAC e a última atualização. Abrir oportunidade entra na ficha.'),
+    t('record-list', 'Todas as oportunidades', 'Uma pesquisa só, em qualquer coluna ou situação. Cada linha mostra a descrição do negócio, o ticket, o cliente, a fase e a temperatura. Clique abre um cartão com flag, ticket, CAC e a última atualização. Abrir oportunidade entra na ficha.'),
     t('new-record', 'Nova oportunidade', 'Abre uma conversa com o assistente: conte o negócio por texto ou áudio, e ele acha o cliente, preenche a oportunidade e pergunta só o que faltar. Dá para minimizar a conversa sem perdê-la. Nesta demonstração as respostas são de exemplo.'),
   ],
   '/crm/funil': [
     t('crm-funnel', 'Quadro por trilha', 'Produtos Roboflex e Soluções Zontec têm fases diferentes; escolha a trilha no filtro. Cada coluna soma o MRR da fase. Avançar move uma fase. Conquista só vem pelo aceite da proposta. Clique no cartão para abrir a ficha.'),
-  ],
-  '/crm/tarefas': [
-    t('crm-tasks', 'Minhas tarefas', 'A fazer, concluídas, recompras e as suas evidências de esforço. Concluir pede o que aconteceu, com quem e, se houver, anexos de até 10 MB (no máximo 5). A data da interação define a semana.'),
   ],
   '/crm/faturamento': [
     t('crm-billing', 'Faturamento do mês', 'Meta aprovada, realizado, diferença e unidades (MRR, Implantação e Venda avulsa). Conquista contratada é outra conta e não entra aqui.'),
@@ -175,7 +187,7 @@ export const PAGE_TOURS: Record<string, TourStep[]> = {
     t('opp-tabs', 'Dados e histórico', 'Dados traz cliente, contato, vendedor, tipo, origem, vertical e a motivação. As propostas mostram número, valor e se estão aprovadas, em análise ou canceladas. Ações reúne tarefa, reunião, demanda, e-mail, ligação, PAP e produto no mesmo campo. O histórico fica na outra subtela.'),
     t('opp-proposals', 'Propostas', 'As propostas da oportunidade ficam aqui, em andamento, aceitas e recusadas. A validade vencida aparece em vermelho para cobrar retorno. A proposta aceita leva ao pedido de venda que ela gerou.', 'close'),
     t('prop-actions', 'Enviar, aceitar ou recusar', 'Enviar mantém a oportunidade em Proposta. Cliente aceitou cria o pedido de venda no Thalamus, com todas as linhas de produto, e a oportunidade fica ganha. Recusar registra o motivo.', 'proposal'),
-    t('prop-items', 'Itens, desconto e condições', 'Produtos e serviços na mesma proposta. Em rascunho, quantidade e preço são editáveis e o desconto vai até 15%. Pagamento, validade e entrega sugerida ficam nas condições.', 'proposal'),
+    t('prop-items', 'Itens, desconto e condições', 'Produtos e serviços na mesma proposta. Em rascunho, quantidade e preço são editáveis e o desconto vai até 15%. Pagamento, cenário fiscal, validade e entrega sugerida ficam nas condições, e o transporte vem logo abaixo. A mesma ficha segue como pedido até a nota.', 'proposal'),
   ],
   '/assistencia': [
     t('record-list', 'Chamados de campo', 'Cada linha é um chamado ligado a um pedido. Clique para abrir a ficha com garantia, técnico, peças e cobrança.', 'close'),

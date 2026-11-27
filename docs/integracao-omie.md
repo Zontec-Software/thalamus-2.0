@@ -72,7 +72,7 @@ Eventos sem categoria, com múltiplas categorias ou com erro ficam na fila de ex
 
 ## No sistema oficial
 
-O adaptador real está no `thalamus2-shared/kernel` (`Integrations\OmieClient`), com a chave por empresa registrada pelo mestre na Plataforma do core. O oficial chama hoje: `UpsertProduto` (Engenharia, botão Enviar ao Omie do item), `UpsertCliente` (Comercial, parceiro), `IncluirCategoria`/`AlterarCategoria` e `ListarMovimentos` (Finanças: categorias e pagamentos baixados como realizado). Pedidos, NF-e, estoque, compras, expedição e webhooks seguem só aqui no mockup.
+O adaptador real está no `thalamus2-kernel` (`Integrations\OmieClient`), com a chave por empresa registrada pelo mestre na Plataforma do core. O oficial chama hoje: `UpsertProduto` (Engenharia, botão Enviar ao Omie do item), `UpsertCliente` (Comercial, parceiro), `IncluirCategoria`/`AlterarCategoria` e `ListarMovimentos` (Finanças: categorias e pagamentos baixados como realizado). Pedidos, NF-e, estoque, compras, expedição e webhooks seguem só aqui no mockup.
 
 ## Próxima etapa
 

@@ -4,14 +4,14 @@ import { hasFullAccess } from './access'
 import { currentOwnerOf, effortFromActivity, effortFromProposalSent, withdrawActivityEffort } from './crmEffort'
 import * as budgetDomain from './budget'
 import type { ErpState } from './engine'
-import { addDays, addSyncLog, applyDueRevisions, assertUsable, availableQty, consumeStock, DEFAULT_TENANT, DomainError, getItem, getOp, log, nextId, now, omieBlock, receiveStock, salesOrderStatus, today } from './engine'
+import { addBusinessDays, addDays, addSyncLog, applyDueRevisions, assertUsable, availableQty, consumeStock, DEFAULT_TENANT, DomainError, getItem, getOp, log, nextId, now, omieBlock, orderStage, receiveStock, salesOrderStatus, today } from './engine'
 import { assertClientOpen, assertPurchaseAllowed, assertSupplierOpen } from './partners'
 import { fieldVisitService } from './services'
 import { assertResourceChoice } from './resources'
 import { createRental, warrantyCoverage } from './aftersales'
 import type {
-  ActivityAttachment, ActivityGuest, Asset, Budget, CrmActivity, Demand, Item, NewActivityFile, NewActivityInput, Opportunity, OpportunityFunnel, Project, Proposal, ProposalLine,
-  PurchaseOrder, Receipt, ReceiptCheck, Role, TechnicalServiceOrder, User,
+  ActivityAttachment, ActivityGuest, Asset, Budget, CrmActivity, Demand, FiscalScenario, FreightType, Item, NewActivityFile, NewActivityInput, Opportunity, OpportunityFunnel, Project, Proposal, ProposalLine,
+  ProposalTransport, PurchaseOrder, Receipt, ReceiptCheck, Role, SalesChannel, SalesOrder, TechnicalServiceOrder, User,
 } from '../types/domain'
 
 const money = (value: number) => value.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
@@ -362,7 +362,7 @@ export function undoPick(state: ErpState, opId: string, actor: string) {
 /* ---------- CRM ---------- */
 
 /** Trilha Produtos Roboflex. */
-export const PRODUCT_STAGES: Opportunity['stage'][] = ['Novo contato', 'Qualificação', 'Levantamento', 'Proposta', 'Negociação', 'Ganho']
+export const PRODUCT_STAGES: Opportunity['stage'][] = ['Novo contato', 'Levantamento', 'Qualificação', 'Proposta', 'Ganho']
 /** Trilha Soluções Zontec. Conquistado e Implantação já são pós-venda: só as fases abertas entram no pipeline. */
 export const SOLUTION_STAGES: Opportunity['stage'][] = ['Prospecção', 'Discovery', 'Cálculo de custo', 'Proposta', 'Demonstração', 'Conquistado', 'Implantação']
 export const CRM_STAGES = PRODUCT_STAGES
@@ -370,7 +370,7 @@ export const CRM_FUNNELS: OpportunityFunnel[] = ['Produtos', 'Soluções']
 export const FUNNEL_LABEL: Record<OpportunityFunnel, string> = { Produtos: 'Produtos Roboflex', Soluções: 'Soluções Zontec' }
 export const CRM_TEMPERATURES: NonNullable<Opportunity['temperature']>[] = ['Quente', 'Morno', 'Frio']
 const STAGE_PROBABILITY: Record<Opportunity['stage'], number> = {
-  'Novo contato': 10, Qualificação: 20, Levantamento: 35, Proposta: 55, Negociação: 75, Ganho: 100, Perdido: 0,
+  'Novo contato': 10, Levantamento: 20, Qualificação: 35, Proposta: 55, Ganho: 100, Perdido: 0,
   Prospecção: 10, Discovery: 25, 'Cálculo de custo': 40, Demonstração: 75, Conquistado: 100, Implantação: 100,
 }
 /** Catálogo de partida das soluções Zontec. A lista em uso vem de Cadastros gerais. */
@@ -392,7 +392,7 @@ export function solutionOptions(state: Pick<ErpState, 'registry'>, tenantId = DE
 }
 
 type OpportunityInput = Pick<Opportunity, 'partnerId' | 'title' | 'ownerId' | 'value' | 'expectedClose' | 'source' | 'nextAction'>
-  & Partial<Pick<Opportunity, 'contact' | 'segment' | 'itemIds' | 'quantity' | 'notes' | 'observation' | 'tenantId' | 'mrr' | 'temperature' | 'statusNote' | 'phone' | 'email' | 'dealType' | 'funnel' | 'solutionIds' | 'channel'>>
+  & Partial<Pick<Opportunity, 'contact' | 'segment' | 'itemIds' | 'quantity' | 'notes' | 'observation' | 'tenantId' | 'mrr' | 'temperature' | 'statusNote' | 'phone' | 'email' | 'dealType' | 'funnel' | 'solutionIds' | 'channel' | 'solution' | 'directProposal'>>
 
 export function createOpportunity(state: ErpState, input: OpportunityInput, actor: string) {
   if (!input.title.trim()) throw new DomainError('Dê um título à oportunidade')
@@ -461,7 +461,13 @@ export function updateOpportunity(state: ErpState, id: string, patch: Partial<Op
   return opportunity
 }
 
-export function moveOpportunity(state: ErpState, id: string, stage: Opportunity['stage'], actor: string) {
+/** Voltar para uma fase anterior pede o motivo, que fica no histórico. */
+export const stageIsReturn = (opportunity: Pick<Opportunity, 'stage' | 'funnel'>, stage: Opportunity['stage']) => {
+  const order = stagesOf(funnelOf(opportunity))
+  return order.indexOf(stage) >= 0 && order.indexOf(stage) < order.indexOf(opportunity.stage)
+}
+
+export function moveOpportunity(state: ErpState, id: string, stage: Opportunity['stage'], actor: string, reason?: string) {
   const opportunity = find(state.opportunities, id, 'Oportunidade')
   if (!opportunityIsOpen(opportunity)) throw new DomainError('Oportunidade já encerrada')
   if (stage === 'Ganho' || stage === 'Conquistado') throw new DomainError('A oportunidade é ganha ao aceitar uma proposta')
@@ -470,9 +476,12 @@ export function moveOpportunity(state: ErpState, id: string, stage: Opportunity[
   if (!stagesOf(funnelOf(opportunity)).includes(stage)) throw new DomainError(`${stage} não é fase da trilha ${FUNNEL_LABEL[funnelOf(opportunity)]}`)
   const blockers = stage === opportunity.stage ? [] : stageBlockers(opportunity, stage)
   if (blockers.length) throw new DomainError(`Para entrar em ${stage}, preencha no Discovery: ${blockers.join(', ')}`)
+  const returning = stage !== opportunity.stage && stageIsReturn(opportunity, stage)
+  if (returning && !reason?.trim()) throw new DomainError(`Para voltar para ${stage}, informe o motivo`)
+  const from = opportunity.stage
   opportunity.stage = stage
   opportunity.probability = STAGE_PROBABILITY[stage]
-  log(state, 'CRM', actor, `Etapa alterada para ${stage}`, undefined, id)
+  log(state, 'CRM', actor, returning ? `Voltou de ${from} para ${stage}: ${reason?.trim()}` : `Etapa alterada para ${stage}`, undefined, id)
   return opportunity
 }
 
@@ -612,10 +621,13 @@ export function addActivity(state: ErpState, id: string, input: NewActivityInput
   if (!input.text.trim()) throw new DomainError(input.type === 'Reunião' ? 'Informe o título da reunião' : 'Descreva a atividade')
   const at = input.at
   assertActivityFiles(input.attachments ?? [])
+  const assignee = input.assigneeId ? state.users.find(user => user.id === input.assigneeId) : undefined
+  if (input.assigneeId && !assignee) throw new DomainError('Responsável não encontrado')
   const activity: CrmActivity = {
     id: nextId(state, 'ACT'), at, type: input.type, text: input.text.trim(), done: false, createdBy: actor,
     details: input.details?.trim() || undefined,
     sector: input.sector?.trim() || undefined,
+    assigneeId: assignee?.id, assigneeName: assignee?.name,
     attachments: (input.attachments ?? []).map(file => storedFile(state, file, at)),
     origin: 'manual', registeredAt: today(), ownerId: opportunity.ownerId,
   }
@@ -711,6 +723,11 @@ export const proposalTotal = (proposal: Proposal) =>
 /** Acima disto o desconto passa por aprovação de outra pessoa. A política de descontos ainda não foi aprovada. */
 export const DISCOUNT_APPROVAL_LIMIT = 15
 
+/** A proposta vale por sete dias úteis a partir do dia em que nasce ou é revisada. */
+export const PROPOSAL_VALIDITY_BUSINESS_DAYS = 7
+export const FISCAL_SCENARIOS: FiscalScenario[] = ['1 - Venda direta', '2 - Venda indireta']
+export const FREIGHT_TYPES: FreightType[] = ['1 - Contratação', '3 - Transporte próprio', '9 - Sem ocorrência']
+
 /** Proposta que ainda pode virar pedido ou ser trabalhada. */
 export const proposalIsLive = (proposal: Pick<Proposal, 'status'>) => proposal.status === 'Rascunho' || proposal.status === 'Em aprovação' || proposal.status === 'Enviada'
 
@@ -723,7 +740,7 @@ export function expireProposals(state: ErpState) {
 }
 
 /** Preço vigente da tabela padrão; sem ele, a margem de referência sobre o custo. */
-function listPrice(item: Item) {
+export function listPrice(item: Item) {
   return currentPrice(item)?.value ?? Math.round(item.cost * 2.4)
 }
 
@@ -742,6 +759,17 @@ function moveToProposalStage(opportunity: Opportunity) {
     opportunity.stage = 'Proposta'
     opportunity.probability = STAGE_PROBABILITY.Proposta
   }
+}
+
+/** A proposta aceita ganha nova versão: a oportunidade ganha volta para a fase Proposta, sem a data da conquista. */
+export function reopenWonOpportunity(state: ErpState, opportunityId: string, actor: string) {
+  const opportunity = find(state.opportunities, opportunityId, 'Oportunidade')
+  if (!opportunityIsWon(opportunity)) return opportunity
+  opportunity.stage = 'Proposta'
+  opportunity.probability = STAGE_PROBABILITY.Proposta
+  opportunity.wonAt = undefined
+  log(state, 'CRM', actor, 'Reaberta na fase Proposta: a proposta aceita ganhou nova versão', undefined, opportunity.id)
+  return opportunity
 }
 
 export function createProposal(state: ErpState, opportunityId: string, actor: string) {
@@ -763,7 +791,8 @@ export function createProposal(state: ErpState, opportunityId: string, actor: st
   const leadDays = solutions ? 30 : Math.max(14, ...lines.map(line => deliveryLead(state, getItem(state, line.itemId!))))
   const proposal: Proposal = {
     id: `PROP-${String(state.counters.PROP = (state.counters.PROP ?? 26019) + 1)}`, opportunityId, partnerId: opportunity.partnerId, lines,
-    discount: 0, validUntil: addDays(today(), 15), suggestedDate: addDays(today(), leadDays + 7), status: 'Rascunho', createdAt: now(),
+    discount: 0, validUntil: addBusinessDays(today(), PROPOSAL_VALIDITY_BUSINESS_DAYS), suggestedDate: addDays(today(), leadDays + 7), status: 'Rascunho', createdAt: now(),
+    fiscalScenario: fiscalScenarioOf(opportunity.channel),
     paymentTerms: solutions ? 'Mensalidade contratual' : '28 dias', version: 1, createdBy: actor, mrr: solutions ? opportunity.mrr ?? 0 : undefined,
   }
   state.proposals.unshift(proposal)
@@ -779,8 +808,9 @@ function editableProposal(state: ErpState, id: string) {
   return proposal
 }
 
-export function updateProposal(state: ErpState, id: string, patch: Partial<Pick<Proposal, 'discount' | 'validUntil' | 'suggestedDate' | 'paymentTerms' | 'mrr'>>, actor: string) {
+export function updateProposal(state: ErpState, id: string, patch: Partial<Pick<Proposal, 'discount' | 'validUntil' | 'suggestedDate' | 'paymentTerms' | 'mrr' | 'fiscalScenario'>>, actor: string) {
   const proposal = editableProposal(state, id)
+  if (patch.fiscalScenario !== undefined && !FISCAL_SCENARIOS.includes(patch.fiscalScenario)) throw new DomainError('Cenário fiscal desconhecido')
   if (patch.discount !== undefined && (patch.discount < 0 || patch.discount >= 100)) throw new DomainError('Desconto inválido')
   if (patch.mrr !== undefined && !(patch.mrr >= 0)) throw new DomainError('Mensalidade inválida')
   Object.assign(proposal, patch)
@@ -823,6 +853,85 @@ export function removeProposalLine(state: ErpState, id: string, index: number, a
   const [line] = proposal.lines.splice(index, 1)
   syncOpportunityValue(state, proposal)
   if (line) log(state, 'Comercial', actor, `Linha removida: ${line.description}`, undefined, id)
+  return proposal
+}
+
+/** Venda por integrador ou revenda é indireta; o resto é direta. O vendedor ajusta na proposta. */
+export function fiscalScenarioOf(channel?: Opportunity['channel']): FiscalScenario {
+  return channel === 'Integrador' || channel === 'Revenda' ? '2 - Venda indireta' : '1 - Venda direta'
+}
+
+/** Proposta em andamento ou aceita, em qualquer etapa até o cancelamento. O pedido recebe a mudança. */
+function adjustableProposal(state: ErpState, id: string) {
+  const proposal = find(state.proposals, id, 'Proposta')
+  if (proposalIsLive(proposal)) return { proposal, order: undefined }
+  const order = proposal.salesOrderId ? state.salesOrders.find(entry => entry.id === proposal.salesOrderId) : undefined
+  if (proposal.status !== 'Aceita' || order?.cancelledAt) throw new DomainError('Proposta cancelada, recusada ou vencida não muda')
+  return { proposal, order }
+}
+
+/** Escolhe, para uma linha de produto, um dos padrões de personalização cadastrados no cliente. Vazio tira a personalização. O pedido recebe o nome do padrão. */
+export function setProposalPattern(state: ErpState, id: string, index: number, patternId: string, actor: string) {
+  const { proposal, order } = adjustableProposal(state, id)
+  const line = proposal.lines[index]
+  if (!line) throw new DomainError('Linha não encontrada')
+  if (!line.itemId) throw new DomainError('Só produto recebe personalização')
+  if (!patternId) {
+    delete line.patternId
+    if (order) order.customizations = customizationsOf(state, proposal)
+    log(state, 'Comercial', actor, `Personalização retirada de ${line.description}`, order?.id, id)
+    return proposal
+  }
+  const pattern = state.partners.find(entry => entry.id === proposal.partnerId)?.patterns?.find(entry => entry.id === patternId)
+  if (!pattern) throw new DomainError('Esse padrão não é do cliente da proposta')
+  line.patternId = pattern.id
+  if (order) order.customizations = customizationsOf(state, proposal)
+  log(state, 'Comercial', actor, `${pattern.name} aplicado em ${line.description}`, order?.id, id)
+  return proposal
+}
+
+export const PAYMENT_TERMS = ['28 dias', '45 dias', '30/60/90 dias']
+export const PROPOSAL_CHANNELS: SalesChannel[] = ['Direto', 'Mercado Livre', 'Representante']
+
+/** Previsão de faturamento, canal, parcelas e cenário fiscal. O pedido recebe a mudança. */
+export function setProposalConditions(
+  state: ErpState, id: string,
+  patch: Partial<Pick<Proposal, 'billingForecast' | 'channel' | 'paymentTerms' | 'fiscalScenario'>>,
+  actor: string,
+) {
+  const { proposal, order } = adjustableProposal(state, id)
+  if (patch.fiscalScenario !== undefined && !FISCAL_SCENARIOS.includes(patch.fiscalScenario)) throw new DomainError('Cenário fiscal desconhecido')
+  if (patch.channel !== undefined && !PROPOSAL_CHANNELS.includes(patch.channel)) throw new DomainError('Canal desconhecido')
+  if (patch.paymentTerms !== undefined && !patch.paymentTerms.trim()) throw new DomainError('Informe a condição de pagamento')
+  if (patch.billingForecast && patch.billingForecast < proposal.createdAt.slice(0, 10)) throw new DomainError('A previsão de faturamento não fica antes da proposta')
+  Object.assign(proposal, patch)
+  if (order) {
+    if (patch.channel !== undefined) order.channel = patch.channel
+    if (patch.paymentTerms !== undefined) order.paymentTerms = patch.paymentTerms
+    if (patch.fiscalScenario !== undefined) order.fiscalScenario = patch.fiscalScenario
+  }
+  log(state, 'Comercial', actor, 'Condições da proposta atualizadas', order?.id, id)
+  return proposal
+}
+
+/** Pesos e embalagem sugeridos a partir dos produtos da proposta. O vendedor pode sobrescrever. */
+export function transportSuggestion(state: ErpState, proposal: Proposal): Required<Pick<ProposalTransport, 'packaging' | 'netWeightKg' | 'grossWeightKg'>> {
+  const net = proposal.lines.reduce((sum, line) => sum + (line.itemId ? (getItem(state, line.itemId).catalog?.weightKg ?? 0) * line.quantity : 0), 0)
+  const rounded = Math.round(net * 1000) / 1000
+  return { packaging: 'Caixa de papelão', netWeightKg: rounded, grossWeightKg: Math.round(rounded * 1.18 * 1000) / 1000 }
+}
+
+/** Transporte combinado com o cliente. O pedido recebe a mudança. */
+export function setProposalTransport(state: ErpState, id: string, patch: ProposalTransport, actor: string) {
+  const { proposal, order } = adjustableProposal(state, id)
+  if (patch.freightType !== undefined && !FREIGHT_TYPES.includes(patch.freightType)) throw new DomainError('Tipo de frete desconhecido')
+  for (const value of [patch.grossWeightKg, patch.netWeightKg, patch.volumes]) {
+    if (value !== undefined && !(value >= 0)) throw new DomainError('Peso e volumes não podem ser negativos')
+  }
+  if (patch.volumes !== undefined && !Number.isInteger(patch.volumes)) throw new DomainError('Volumes é um número inteiro')
+  proposal.transport = { ...proposal.transport, ...patch, carrier: patch.carrier?.trim() ?? proposal.transport?.carrier }
+  if (order) order.transport = { ...proposal.transport }
+  log(state, 'Comercial', actor, 'Transporte da proposta atualizado', order?.id, id)
   return proposal
 }
 
@@ -911,7 +1020,7 @@ export function reviseProposal(state: ErpState, id: string, actor: string) {
   const version = Math.max(...state.proposals.filter(entry => (entry.rootId ?? entry.id) === rootId).map(entry => entry.version ?? 1)) + 1
   const proposal: Proposal = {
     ...previous, id: `${rootId}-v${version}`, rootId, version, status: 'Rascunho', createdAt: now(), createdBy: actor,
-    lines: previous.lines.map(line => ({ ...line })), validUntil: addDays(today(), 15),
+    lines: previous.lines.map(line => ({ ...line })), validUntil: addBusinessDays(today(), PROPOSAL_VALIDITY_BUSINESS_DAYS),
     salesOrderId: undefined, rejectionReason: undefined, approvalRequestedBy: undefined, approvedBy: undefined, approvedAt: undefined, cancelReason: undefined,
   }
   if (previous.status === 'Enviada') {
@@ -968,11 +1077,24 @@ function acceptProposal(state: ErpState, proposal: Proposal, actor: string) {
     lines: orderLines.map(line => ({ ...line, revision: releasedRevision(state, line.itemId) })),
     promisedDate: proposal.suggestedDate, priority: 'Normal', value: total, receivedAt: now(), planned: false,
     origin: 'Thalamus', proposalId: proposal.id, opportunityId: proposal.opportunityId, paymentTerms: proposal.paymentTerms,
-    channel: opportunity?.channel ?? 'Direto', accountOwnerId: accountOwnerOf(state, proposal.partnerId, opportunity),
+    channel: proposal.channel ?? opportunity?.channel ?? 'Direto', accountOwnerId: accountOwnerOf(state, proposal.partnerId, opportunity),
+    fiscalScenario: proposal.fiscalScenario ?? fiscalScenarioOf(opportunity?.channel),
+    transport: proposal.transport ? { ...proposal.transport } : undefined,
+    customizations: customizationsOf(state, proposal),
   })
   proposal.salesOrderId = orderId
   log(state, 'Comercial', actor, `${proposal.id} aceita; pedido ${orderId} criado aguardando análise`, orderId)
   if (opportunity) log(state, 'CRM', actor, `Ganha: pedido ${orderId} gerado (${money(total)})`, undefined, opportunity.id)
+}
+
+/** Nome do padrão no momento do aceite. Fica no pedido mesmo que o cadastro do cliente mude depois. */
+function customizationsOf(state: ErpState, proposal: Proposal) {
+  const patterns = state.partners.find(entry => entry.id === proposal.partnerId)?.patterns ?? []
+  const list = proposal.lines.flatMap(line => {
+    const pattern = line.itemId && line.patternId ? patterns.find(entry => entry.id === line.patternId) : undefined
+    return pattern && line.itemId ? [{ itemId: line.itemId, pattern: pattern.name }] : []
+  })
+  return list.length ? list : undefined
 }
 
 /** O dono da conta no momento da venda. Sem dono cadastrado na carteira, o vendedor da oportunidade. */
@@ -1009,6 +1131,73 @@ function acceptRentalProposal(state: ErpState, proposal: Proposal, opportunity: 
 }
 
 /* ---------- Pedidos de venda ---------- */
+
+/**
+ * Proposta e pedido de venda são o mesmo documento para quem vende: a proposta enviada vira pedido ao ser aprovada
+ * e segue até a nota. Por baixo, a proposta e o pedido continuam dois registros (Produção, Expedição e Omie leem o pedido),
+ * mas a etapa, o número e a ficha que a pessoa vê são um só.
+ */
+export type SalesStage = 'Rascunho' | 'Em aprovação' | 'Enviada' | 'Aprovada' | 'Em planejamento' | 'Em produção' | 'Expedição' | 'Faturada' | 'Recusada' | 'Vencida' | 'Cancelada'
+export const SALES_PIPELINE: SalesStage[] = ['Enviada', 'Aprovada', 'Em planejamento', 'Em produção', 'Expedição', 'Faturada']
+/** Etapas da ficha, com as duas que antecedem o envio ao cliente. */
+export const SALES_STEPS: SalesStage[] = ['Rascunho', 'Em aprovação', ...SALES_PIPELINE]
+
+/** Etapa do pedido: aprovada até a análise, planejamento até as OPs, produção até a expedição, faturada com a nota. */
+export function orderSalesStage(state: ErpState, order: SalesOrder): SalesStage {
+  if (order.cancelledAt) return 'Cancelada'
+  const stage = orderStage(state, order)
+  if (stage === 'Faturado') return 'Faturada'
+  if (stage === 'Expedição') return 'Expedição'
+  if (salesOrderStatus(state, order) === 'Aguardando análise') return 'Aprovada'
+  return stage === 'Entrada' ? 'Em planejamento' : 'Em produção'
+}
+
+export function proposalSalesStage(state: ErpState, proposal: Proposal): SalesStage {
+  const order = proposal.salesOrderId ? state.salesOrders.find(entry => entry.id === proposal.salesOrderId) : undefined
+  if (proposal.status === 'Cancelada' || order?.cancelledAt) return 'Cancelada'
+  if (proposal.salesStage) return proposal.salesStage
+  if (order) return orderSalesStage(state, order)
+  return proposal.status === 'Aceita' ? 'Aprovada' : proposal.status
+}
+
+export interface SalesDocument {
+  key: string
+  number: string
+  partnerId: string
+  stage: SalesStage
+  value: number
+  deliveryDate: string
+  date: string
+  proposal?: Proposal
+  order?: SalesOrder
+  opportunityId?: string
+}
+
+/**
+ * Uma linha por documento de venda: proposta (com o pedido, se já nasceu) ou pedido sem proposta, como o importado do Omie.
+ * Rascunho e versão substituída ficam na ficha da oportunidade.
+ */
+export function salesDocuments(state: ErpState): SalesDocument[] {
+  const rows: SalesDocument[] = []
+  const covered = new Set<string>()
+  for (const proposal of state.proposals) {
+    const order = proposal.salesOrderId ? state.salesOrders.find(entry => entry.id === proposal.salesOrderId) : undefined
+    if (order) covered.add(order.id)
+    if (proposal.status === 'Rascunho' || proposal.cancelReason?.startsWith('Substituída')) continue
+    rows.push({
+      key: proposal.id, number: proposal.id, partnerId: proposal.partnerId, stage: proposalSalesStage(state, proposal),
+      value: order ? order.value : Math.round(proposalTotal(proposal) * 100) / 100, deliveryDate: order?.promisedDate ?? proposal.suggestedDate,
+      date: order?.receivedAt ?? proposal.createdAt, proposal, order, opportunityId: proposal.opportunityId,
+    })
+  }
+  for (const order of state.salesOrders.filter(entry => !covered.has(entry.id))) {
+    rows.push({
+      key: order.id, number: order.id, partnerId: order.customerId, stage: orderSalesStage(state, order), value: order.value,
+      deliveryDate: order.promisedDate, date: order.receivedAt, order, opportunityId: order.opportunityId,
+    })
+  }
+  return rows.sort((a, b) => b.date.localeCompare(a.date))
+}
 
 /**
  * Fecha a análise técnica e comercial. Só o pedido confirmado é planejado.

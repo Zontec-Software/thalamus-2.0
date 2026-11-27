@@ -1,6 +1,6 @@
 import type { ErpState } from './engine'
 import { DomainError, getItem, log, nextId, now } from './engine'
-import type { AbcSuggestion, AddressPurpose, BusinessPartner, PartnerAddress, PartnerContact, PartnerRoleName, Role } from '../types/domain'
+import type { AbcSuggestion, AddressPurpose, BusinessPartner, PartnerAddress, PartnerContact, PartnerPattern, PartnerRoleName, Role } from '../types/domain'
 
 export interface NewPartnerInput {
   personType: 'Física' | 'Jurídica'
@@ -74,6 +74,7 @@ function mirror(partner: BusinessPartner) {
   partner.name = partner.tradeName.trim() || partner.legalName.trim()
   partner.contact = main?.name ?? ''
   partner.email = main?.email ?? ''
+  partner.phone = main?.phone || undefined
   partner.city = seat ? [seat.city, seat.state].filter(Boolean).join(', ') : partner.city
   partner.status = partner.roles.some(role => roleStatus(partner, role) === 'Ativo') ? 'Ativo' : 'Inativo'
 }
@@ -161,6 +162,67 @@ export function addContact(state: ErpState, id: string, contact: PartnerContact,
   return partner
 }
 
+export interface ClientRegistrationInput {
+  personType: 'Física' | 'Jurídica'
+  legalName: string
+  tradeName: string
+  document: string
+  partnershipTenantId?: string
+  address: Omit<PartnerAddress, 'purpose'>
+  contacts: PartnerContact[]
+}
+
+/** Salva de uma vez a aba Cadastro do cliente: dados gerais, endereço da sede, parceria e contatos. Cada campo mudado vai ao histórico. */
+export function saveClientRegistration(state: ErpState, id: string, input: ClientRegistrationInput, actor: string) {
+  const partner = findPartner(state, id)
+  const country = partnerCountry(partner.country)
+  const document = assertDocument(input.document, country)
+  if (input.legalName.trim().length < 2) throw new DomainError('Informe a razão social ou o nome')
+  const existing = duplicatePartner(state, document, id)
+  if (existing) throw new DomainError(`Este documento já é de ${existing.name}`)
+  const contacts = input.contacts.map(entry => ({ ...entry, name: entry.name.trim(), email: entry.email.trim(), phone: entry.phone.trim() })).filter(entry => entry.name || entry.email || entry.phone)
+  if (contacts.some(entry => !entry.name)) throw new DomainError('Todo contato precisa de nome')
+  if (input.partnershipTenantId && !state.tenants.some(entry => entry.id === input.partnershipTenantId)) throw new DomainError('Empresa da parceria não encontrada')
+  const seatIndex = partner.addresses.findIndex(entry => entry.purpose === 'Sede')
+  const seat = seatIndex >= 0 ? partner.addresses[seatIndex] : partner.addresses[0]
+  const address = { line: input.address.line.trim(), number: input.address.number?.trim() || undefined, district: input.address.district?.trim() || undefined, zip: input.address.zip?.trim() || undefined, city: input.address.city.trim(), state: input.address.state.trim().toUpperCase() }
+  const changes: [string, string, string][] = [
+    ['Nome fantasia', partner.tradeName, input.tradeName.trim() || input.legalName.trim()],
+    ['Razão social', partner.legalName, input.legalName.trim()],
+    ['Pessoa', partner.personType, input.personType],
+    ['CNPJ/CPF', partner.document, document],
+    ['Parceria', state.tenants.find(entry => entry.id === partner.partnershipTenantId)?.tradeName ?? '', state.tenants.find(entry => entry.id === input.partnershipTenantId)?.tradeName ?? ''],
+    ['Endereço', [seat?.line, seat?.number, seat?.district, seat?.zip, seat?.city, seat?.state].filter(Boolean).join(', '), [address.line, address.number, address.district, address.zip, address.city, address.state].filter(Boolean).join(', ')],
+    ['Contatos', partner.contacts.map(entry => entry.name).join(', '), contacts.map(entry => entry.name).join(', ')],
+  ]
+  Object.assign(partner, { legalName: input.legalName.trim(), tradeName: input.tradeName.trim() || input.legalName.trim(), personType: input.personType, document, partnershipTenantId: input.partnershipTenantId || undefined })
+  const hasAddress = address.line || address.city || address.state
+  if (seatIndex >= 0) partner.addresses[seatIndex] = { purpose: 'Sede', ...address }
+  else if (hasAddress) partner.addresses.unshift({ purpose: 'Sede', ...address })
+  partner.contacts = contacts.map(entry => ({ ...entry, duty: entry.duty ?? '' }))
+  mirror(partner)
+  for (const [field, before, after] of changes) if (before !== after) audit(partner, actor, `${field} alterado`, before || '—', after || '—')
+  return partner
+}
+
+/** O que falta no cadastro comercial do cliente. A tela destaca esses campos. */
+export function clientMissing(partner: BusinessPartner, ownerId?: string) {
+  const seat = partner.addresses.find(entry => entry.purpose === 'Sede') ?? partner.addresses[0]
+  const main = partner.contacts[0]
+  const missing: string[] = []
+  if (!partner.legalName.trim()) missing.push('nome')
+  if (!partner.document.trim()) missing.push('CPF/CNPJ')
+  if (!seat?.city) missing.push('cidade')
+  if (!seat?.state) missing.push('estado')
+  if (!partner.vertical) missing.push('segmento')
+  if (!partner.commercialClass || partner.commercialClass === 'A classificar') missing.push('classe')
+  if (!ownerId) missing.push('vendedor')
+  if (!main?.name) missing.push('contato principal')
+  if (!main?.email && !main?.phone) missing.push('e-mail ou telefone')
+  if (!partner.partnershipTenantId) missing.push('parceria')
+  return missing
+}
+
 export function addAddress(state: ErpState, id: string, address: PartnerAddress, actor: string) {
   const partner = findPartner(state, id)
   if (!address.city.trim() && !address.line.trim() && !address.state.trim()) throw new DomainError('Informe a cidade ou o logradouro')
@@ -168,6 +230,77 @@ export function addAddress(state: ErpState, id: string, address: PartnerAddress,
   mirror(partner)
   audit(partner, actor, `Endereço incluído (${address.purpose})`)
   return partner
+}
+
+/** Regra do sistema oficial: até 10 MB por arquivo, nestes formatos. Na demonstração o conteúdo só cabe abaixo de `PATTERN_DEMO_LIMIT`. */
+export const PATTERN_FILE_FORMATS = ['pdf', 'png', 'jpg', 'jpeg', 'webp', 'svg', 'ai', 'eps', 'cdr', 'zip']
+export const PATTERN_FILE_BYTES = 10 * 1024 * 1024
+const PATTERN_DEMO_LIMIT = 450_000
+
+/** Próximo código livre. Padrões e arquivos de carga inicial já ocupam os primeiros números. */
+function freshId(state: ErpState, prefix: string, taken: Set<string>) {
+  let id = nextId(state, prefix)
+  while (taken.has(id)) id = nextId(state, prefix)
+  return id
+}
+const takenIds = (state: ErpState) => new Set(state.partners.flatMap(entry => (entry.patterns ?? []).flatMap(pattern => [pattern.id, ...pattern.files.map(file => file.id)])))
+
+function patternsOf(partner: BusinessPartner) {
+  if (!partner.roles.includes('Cliente')) throw new DomainError('Padrão de personalização é do papel Cliente')
+  return (partner.patterns ??= [])
+}
+
+/** Novo padrão vazio, com o nome na sequência: Padrão 1, Padrão 2. */
+export function addPartnerPattern(state: ErpState, partnerId: string, actor: string) {
+  const partner = findPartner(state, partnerId)
+  const list = patternsOf(partner)
+  const next = Math.max(0, ...list.map(entry => Number(entry.name.replace(/\D/g, '')) || 0)) + 1
+  const pattern: PartnerPattern = { id: freshId(state, 'PAD', takenIds(state)), name: `Padrão ${next}`, files: [] }
+  list.push(pattern)
+  audit(partner, actor, `${pattern.name} incluído`)
+  return pattern
+}
+
+/** Padrão em proposta aberta não sai: a linha ficaria apontando para nada. */
+export function removePartnerPattern(state: ErpState, partnerId: string, patternId: string, actor: string) {
+  const partner = findPartner(state, partnerId)
+  const list = patternsOf(partner)
+  const pattern = list.find(entry => entry.id === patternId)
+  if (!pattern) throw new DomainError('Padrão não encontrado')
+  const inUse = state.proposals.some(entry => ['Rascunho', 'Em aprovação', 'Enviada'].includes(entry.status) && entry.lines.some(line => line.patternId === patternId))
+  if (inUse) throw new DomainError(`${pattern.name} está em uma proposta em andamento. Troque o padrão na proposta antes de excluir`)
+  partner.patterns = list.filter(entry => entry.id !== patternId)
+  audit(partner, actor, `${pattern.name} excluído`)
+  return partner
+}
+
+export function addPatternFiles(state: ErpState, partnerId: string, patternId: string, files: { name: string; size: number; mime?: string; dataUrl?: string }[], actor: string) {
+  const partner = findPartner(state, partnerId)
+  const pattern = patternsOf(partner).find(entry => entry.id === patternId)
+  if (!pattern) throw new DomainError('Padrão não encontrado')
+  if (!files.length) throw new DomainError('Escolha ao menos um arquivo')
+  const taken = takenIds(state)
+  for (const file of files) {
+    const name = file.name.trim()
+    if (!name) throw new DomainError('O arquivo precisa de um nome')
+    const extension = name.split('.').at(-1)?.toLowerCase() ?? ''
+    if (!PATTERN_FILE_FORMATS.includes(extension)) throw new DomainError(`Formato não aceito: ${name}`)
+    if (file.size > PATTERN_FILE_BYTES) throw new DomainError(`O arquivo deve ter até 10 MB: ${name}`)
+    pattern.files.push({ id: freshId(state, 'ARQ', taken), name, size: file.size, mime: file.mime, at: now(), dataUrl: file.size <= PATTERN_DEMO_LIMIT ? file.dataUrl : undefined })
+  }
+  audit(partner, actor, `${pattern.name}: ${files.length} arquivo(s) inserido(s)`)
+  return pattern
+}
+
+export function removePatternFile(state: ErpState, partnerId: string, patternId: string, fileId: string, actor: string) {
+  const partner = findPartner(state, partnerId)
+  const pattern = patternsOf(partner).find(entry => entry.id === patternId)
+  if (!pattern) throw new DomainError('Padrão não encontrado')
+  const file = pattern.files.find(entry => entry.id === fileId)
+  if (!file) throw new DomainError('Arquivo não encontrado')
+  pattern.files = pattern.files.filter(entry => entry.id !== fileId)
+  audit(partner, actor, `${pattern.name}: ${file.name} removido`)
+  return pattern
 }
 
 type ManagedRole = 'Cliente' | 'Fornecedor' | 'Transportadora'

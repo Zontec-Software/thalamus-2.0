@@ -16,6 +16,14 @@ export interface CnpjCard {
   state: string
   city: string
   situation: string
+  street?: string
+  number?: string
+  district?: string
+  zip?: string
+  /** Atividade principal da Receita, para sugerir o segmento. */
+  activity?: string
+  email?: string
+  phone?: string
 }
 
 export type LookupResult<T> = { ok: true; value: T } | { ok: false; message: string }
@@ -85,7 +93,10 @@ export async function lookupCnpj(digits: string): Promise<LookupResult<CnpjCard>
     const response = await fetch(`https://brasilapi.com.br/api/cnpj/v1/${digits}`)
     if (response.status === 404) return { ok: false, message: 'CNPJ não encontrado na Receita Federal.' }
     if (!response.ok) return { ok: false, message: 'Não foi possível consultar o CNPJ agora. Tente de novo.' }
-    const data = await response.json() as { razao_social?: string; nome_fantasia?: string; uf?: string; municipio?: string; descricao_situacao_cadastral?: string }
+    const data = await response.json() as {
+      razao_social?: string; nome_fantasia?: string; uf?: string; municipio?: string; descricao_situacao_cadastral?: string
+      logradouro?: string; descricao_tipo_de_logradouro?: string; numero?: string; bairro?: string; cep?: string; cnae_fiscal_descricao?: string; email?: string | null; ddd_telefone_1?: string
+    }
     const state = (data.uf ?? '').toUpperCase()
     const known = BRAZIL_STATES.some(entry => entry.uf === state)
     let city = ''
@@ -101,6 +112,13 @@ export async function lookupCnpj(digits: string): Promise<LookupResult<CnpjCard>
         state: known ? state : '',
         city,
         situation: (data.descricao_situacao_cadastral ?? '').trim(),
+        street: [data.descricao_tipo_de_logradouro, data.logradouro].filter(Boolean).join(' ').trim(),
+        number: (data.numero ?? '').trim(),
+        district: (data.bairro ?? '').trim(),
+        zip: (data.cep ?? '').replace(/^(\d{5})(\d{3})$/, '$1-$2'),
+        activity: (data.cnae_fiscal_descricao ?? '').trim(),
+        email: (data.email ?? '').trim().toLowerCase(),
+        phone: onlyDigits(data.ddd_telefone_1 ?? ''),
       },
     }
   } catch {

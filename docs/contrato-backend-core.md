@@ -1,6 +1,6 @@
 # Contrato futuro do backend — Core
 
-O schema `t2_core`, no `thalamus2-core/api` (antigo `thalamus-2-core`), existe antes de qualquer publicação e é a fonte de verdade para identidade, sessão, empresas, grupos econômicos, perfis e funcionalidades. As APIs dos módulos não leem esse schema: resolvem a sessão em `GET /api/internal/session`, com o token do usuário e o cabeçalho `X-Internal-Key`, e recebem usuário, empresa ativa, funcionalidades e versão de permissão.
+O schema `t2_core`, no `thalamus2-core-api` (antigo `thalamus-2-core`), existe antes de qualquer publicação e é a fonte de verdade para identidade, sessão, empresas, grupos econômicos, perfis e funcionalidades. As APIs dos módulos não leem esse schema: resolvem a sessão em `GET /api/internal/session`, com o token do usuário e o cabeçalho `X-Internal-Key`, e recebem usuário, empresa ativa, funcionalidades e versão de permissão.
 
 Endpoints acrescentados para o sistema oficial: `GET /api/internal/session` (interno), `GET /api/users` e `POST /api/users` (contas da empresa ativa, com perfil), e a lista `tenants` no contexto da sessão para o seletor de empresa. Funcionalidades novas: `pessoas.gerir`, `pessoas.salario.ver`, `parceiros.gerir`, `crm.gerir`, `crm.meta.gerir` e o módulo `Parceiros`.
 

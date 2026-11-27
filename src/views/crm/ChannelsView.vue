@@ -116,7 +116,7 @@ function link() {
     <table class="dense">
       <thead><tr><th>Parceiro</th><th>Canais</th><th>Classe comercial</th><th>Dono da conta</th><th>Pedidos</th><th>Atendimentos</th></tr></thead>
       <tbody>
-        <tr v-for="row in partnerRows" :key="row.id" class="clickable" @click="$router.push(`/parceiros/${row.id}`)">
+        <tr v-for="row in partnerRows" :key="row.id" class="clickable" @click="$router.push(`/clientes/${row.id}`)">
           <td><span class="cell-main">{{ row.name }}</span></td>
           <td>{{ row.channels || '—' }}</td>
           <td><StatusBadge :value="row.commercialClass" tone="neutral" /></td>

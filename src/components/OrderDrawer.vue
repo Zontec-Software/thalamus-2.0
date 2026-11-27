@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { Ban, CalendarClock, CheckCircle2, CircleHelp, ClipboardList, ExternalLink, PackageCheck, Truck, X } from 'lucide-vue-next'
 import StatusBadge from './StatusBadge.vue'
 import { FLOW_STAGES, opProgress, salesOrderStatus } from '../domain/engine'
+import { orderSalesStage } from '../domain/enterprise'
 import { useErpStore } from '../stores/erp'
 import { useUiStore } from '../stores/ui'
 import { ORDER_DRAWER_TOUR } from '../tour/steps'
@@ -19,6 +20,14 @@ const ops = computed(() => order.value ? store.opsOf(order.value.id) : [])
 const injectionOps = computed(() => ops.value.filter(op => op.kind === 'Injeção'))
 const assemblyOps = computed(() => ops.value.filter(op => op.kind === 'Montagem'))
 const status = computed(() => order.value ? salesOrderStatus(store.state, order.value) : 'Confirmado')
+const salesStage = computed(() => order.value ? orderSalesStage(store.state, order.value) : 'Aprovada')
+const proposal = computed(() => store.state.proposals.find(entry => entry.id === order.value?.proposalId))
+const customization = (itemId: string) => order.value?.customizations?.find(entry => entry.itemId === itemId)?.pattern
+/** Proposta e pedido são o mesmo documento: a ficha da proposta guarda as condições e o transporte combinados. */
+function openProposal(id: string) {
+  ui.orderDrawer = null
+  router.push(`/pedidos/proposta/${id}`)
+}
 const editable = computed(() => !!order.value && !order.value.planned && !order.value.shipment && !order.value.cancelledAt)
 const edits = ref<Record<number, { quantity: number; unitPrice: number }>>({})
 const changeReason = ref('')
@@ -80,7 +89,7 @@ watch(order, async value => {
           <header class="drawer-header">
             <div>
               <span class="eyebrow">Pedido de venda · {{ order.omieId ?? (status === 'Aguardando análise' ? 'vai ao Omie na confirmação' : 'só no Thalamus') }}</span>
-              <h2>{{ order.id }} <StatusBadge :value="status" /></h2>
+              <h2>{{ order.id }} <StatusBadge :value="salesStage" /> <StatusBadge :value="status" /></h2>
               <p>{{ store.customerName(order.customerId) }} · {{ store.itemLabel(order.itemId) }}</p>
             </div>
             <div class="filter-row">
@@ -111,6 +120,7 @@ watch(order, async value => {
             <div v-else-if="status === 'Aguardando análise'" class="notice warning">Nasceu da proposta {{ order.proposalId ?? '' }}. Confira itens, preço e prazo; ao confirmar, o pedido segue para o PCP e para o Omie, se a empresa usa o Omie.</div>
 
             <div class="drawer-actions">
+              <button v-if="proposal" class="button secondary" @click="openProposal(proposal.id)"><ExternalLink :size="15" /> Ver proposta {{ proposal.id }}</button>
               <button v-if="order.opportunityId" class="button secondary" @click="openOpportunity(order.opportunityId)"><ExternalLink :size="15" /> Ver oportunidade</button>
               <button v-if="status === 'Aguardando análise'" class="button" @click="store.confirmSalesOrder(order.id)"><CheckCircle2 :size="15" /> Confirmar pedido</button>
               <button v-if="stage === 'Entrada' && status === 'Confirmado'" class="button" @click="store.planOrder(order.id)"><ClipboardList :size="15" /> Planejar produção</button>
@@ -132,7 +142,7 @@ watch(order, async value => {
                   <thead><tr><th>Item</th><th>Qtd.</th><th>Preço un.</th><th>Total</th><th v-if="editable"></th></tr></thead>
                   <tbody>
                     <tr v-for="(line, index) in order.lines" :key="index">
-                      <td><b>{{ store.itemLabel(line.itemId) }}</b><small class="cell-sub">{{ line.revision ? `revisão ${line.revision}` : '' }}{{ line.kitId ? ` · do kit ${store.item(line.kitId).code}` : '' }}</small></td>
+                      <td><b>{{ store.itemLabel(line.itemId) }}</b><small class="cell-sub">{{ line.revision ? `revisão ${line.revision}` : '' }}{{ line.kitId ? ` · do kit ${store.item(line.kitId).code}` : '' }}{{ customization(line.itemId) ? ` · ${customization(line.itemId)}` : '' }}</small></td>
                       <td><input v-if="edits[index]" v-model.number="edits[index].quantity" class="cell-input" type="number" min="1" /><template v-else>{{ line.quantity }}</template></td>
                       <td><input v-if="edits[index]" v-model.number="edits[index].unitPrice" class="cell-input" type="number" min="0" /><template v-else>{{ fmtCurrency(line.unitPrice) }}</template></td>
                       <td>{{ fmtCurrency(line.quantity * line.unitPrice) }}</td>

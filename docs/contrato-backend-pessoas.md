@@ -1,6 +1,6 @@
 # Contrato do backend — Pessoas
 
-Repositório `thalamus2-pessoas`: API em `api/` (schema `t2_pessoas`) e tela em `web/`. Login, empresa e permissão vêm do `thalamus2-core/api`. A referência funcional é o mockup: `src/domain/organization.ts`, `src/domain/people.ts` e as telas em `src/views/people`. Todo registro pertence a uma empresa (`tenant_id`, resolvido pela sessão).
+Repositórios `thalamus2-pessoas-api` (schema `t2_pessoas`) e `thalamus2-pessoas-web` (telas). Login, empresa e permissão vêm do `thalamus2-core-api`. A referência funcional é o mockup: `src/domain/organization.ts`, `src/domain/people.ts` e as telas em `src/views/people`. Todo registro pertence a uma empresa (`tenant_id`, resolvido pela sessão).
 
 ## Fronteira com o core
 
@@ -79,8 +79,8 @@ Repositório `thalamus2-pessoas`: API em `api/` (schema `t2_pessoas`) e tela em 
 
 ## Entrega no sistema oficial
 
-Situação em 05/11/2026: telas copiadas do mockup em `thalamus2-pessoas/web/src/views/people`, com rotas aninhadas sob `/pessoas` (Colaboradores, Admissão, Desligamento, Organograma, Cargos). O adaptador `web/src/stores/people.ts` traduz a API para o formato das telas do mockup.
+Situação em 05/11/2026: telas copiadas do mockup em `thalamus2-pessoas-web/src/views/people`, com rotas aninhadas sob `/pessoas` (Colaboradores, Admissão, Desligamento, Organograma, Cargos). O adaptador `web/src/stores/people.ts` traduz a API para o formato das telas do mockup.
 
-A conta Google (Admin SDK) é real no oficial: a efetivação cria a conta, com a senha temporária mostrada uma única vez, e o desligamento a suspende; a falha do Google fica registrada sem desfazer o desligamento. O aviso de pendências de diretório nas listas (`DirectoryAlert`) ainda não foi copiado. Fica de fora no oficial, por decisão: Participar de um projeto, PIN do tablet e os guias por tela. O "O que ela vê" da aba Acesso lista módulos, sem as áreas do shell. Não há visão "financeira" separada: quem consulta dados sensíveis vê a ficha completa e os demais, a profissional.
+A conta Google (Admin SDK) é real no oficial: a efetivação cria a conta, com a senha temporária mostrada uma única vez, e o desligamento a suspende; a falha do Google fica registrada sem desfazer o desligamento. O aviso de pendências de diretório nas listas (`DirectoryAlert`) ainda não foi copiado. Fica de fora no oficial, por decisão: Participar de um projeto e PIN do tablet. Os guias por tela estão portados e desligados por enquanto (passos comentados em `tours` de `web/src/module.ts`), sem os que dependem de gaveta de registro. O "O que ela vê" da aba Acesso lista módulos, sem as áreas do shell. Não há visão "financeira" separada: quem consulta dados sensíveis vê a ficha completa e os demais, a profissional.
 
 Pendências no core: uma funcionalidade de leitura consolidada de Pessoas no grupo (hoje o diretório usa os `groupPeers` da sessão) e um endpoint da navegação para a aba Acesso mostrar as áreas.

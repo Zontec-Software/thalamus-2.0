@@ -13,37 +13,40 @@ Um módulo só vai para o oficial depois de revisado aqui. O mockup continua sen
 
 ## Padrão de nomes
 
-Um repositório por módulo: `thalamus2-<modulo>`, em kebab-case, sem ponto e sem acento. Dentro dele, backend e frontend ficam lado a lado:
+Decisão de 27/11/2026, por causa do deploy: backend e frontend **não dividem mais o mesmo repositório**. Cada módulo tem dois, `thalamus2-<modulo>-api` e `thalamus2-<modulo>-web`, em kebab-case, sem ponto e sem acento. O código fica na raiz de cada um:
 
 ```text
-thalamus2-comercial/
-  api/   Laravel do módulo (schema t2_comercial)
-  web/   frontend remoto Vue do módulo
-  README.md
-  AGENTS.md
+thalamus2-comercial-api/   Laravel do módulo (schema t2_comercial)
+  app/  routes/  tests/  composer.json  AGENTS.md  README.md
+thalamus2-comercial-web/   frontend remoto Vue do módulo
+  src/  package.json  vite.config.ts  AGENTS.md  README.md
 ```
 
 - Produto: `thalamus2`. `thalamus-*` sem número são os legados, só para consulta.
-- Fora do padrão `thalamus2-<modulo>`, dois repositórios de apoio: `thalamus2-shared` (pacotes compartilhados, `ui/` e `kernel/`) e `thalamus2-infra` (ambiente local, manifestos e runbooks). Não são módulos e não têm `api/` nem `web/`.
+- Fora do padrão `thalamus2-<modulo>-<camada>`, três repositórios de apoio, que não são módulos: `thalamus2-kernel` (pacote composer, usado só pelas APIs), `thalamus2-ui` (pacote npm, usado só pelas webs) e `thalamus2-infra` (ambiente local, manifestos e runbooks). O antigo `thalamus2-shared` foi dividido em `thalamus2-kernel` e `thalamus2-ui`.
 - Módulo: o id do módulo da home (`navigation.ts`): `pessoas`, `engenharia`, `comercial`, `financas`, e assim por diante.
-- Cada pasta gera a própria imagem Docker e o próprio deployment, com o sufixo da camada: `devroboflex/thalamus2-comercial-api` e `devroboflex/thalamus2-comercial-web`.
-- Uma mudança do módulo (regra na API e tela no web) entra num único pull request.
+- Cada repositório `-api` ou `-web` gera a própria imagem Docker e o próprio deployment: `devroboflex/thalamus2-comercial-api` e `devroboflex/thalamus2-comercial-web`.
+- Uma mudança do módulo que atravessa regra e tela vira **dois pull requests**, um em cada repositório, ligados pelo link um do outro. A API entra primeiro; a web só depende de contrato já publicado.
+- Nos contratos (`docs/contrato-backend-<modulo>.md`) e nas seções "Entrega oficial", `api/...` quer dizer a raiz do repositório `-api` e `web/...` a raiz do `-web` (por exemplo, `web/src/module.ts` é `src/module.ts` em `thalamus2-<modulo>-web`).
+- No desenvolvimento, todos os repositórios ficam lado a lado na mesma pasta. O composer das APIs aponta `../thalamus2-kernel` e o npm das webs aponta `file:../thalamus2-ui`. Decidido em 27/11/2026: o pipeline obtém esses dois pacotes pelo registro de pacotes do GitLab (composer e npm), publicados por versão. O caminho relativo fica só para o desenvolvimento local. A troca nos `composer.json` e `package.json` ainda não foi feita.
+- Os repositórios antigos `thalamus2-<modulo>` (com `api/` e `web/`) e `thalamus2-shared` ficam arquivados. Os novos nasceram com histórico novo, do estado de 27/11/2026.
 
 O ponto (`thalamus2.0-...`) foi descartado porque atrapalha imagem Docker, pacote npm, namespace Kubernetes e DNS.
 
 ## Repositórios
 
-| Repositório | Papel | Schema | Porta local (api / web) |
+| Repositórios | Papel | Schema | Porta local (api / web) |
 | --- | --- | --- | --- |
-| `thalamus2-core` | `api`: login, usuário mestre, empresas, grupos econômicos, perfis, permissões, cofre Omie; valida a sessão para os outros backends. `web`: casca com login, home, menu, troca de empresa, usuários e perfis, empresas e integração Omie; carrega os módulos | `t2_core` | 8000 / 5170 |
-| `thalamus2-pessoas` | Setores, cargos, posições, colaboradores, vagas, candidatos, admissão, desligamento | `t2_pessoas` | 8001 / 5171 |
-| `thalamus2-comercial` | Parceiros (clientes, fornecedores, transportadoras) e CRM (oportunidades, funil, agenda, propostas) | `t2_comercial` | 8002 / 5172 |
-| `thalamus2-engenharia` | Produtos, classes, estruturas, ciclo de vida e dados fiscais do item | `t2_engenharia` | 8003 / 5173 |
-| `thalamus2-financas` | Orçamento anual por setor e categoria | `t2_orcamentos` | 8004 / 5174 |
-| `thalamus2-shared` | Pacotes compartilhados. `ui/` (npm): design system, componentes base, cliente HTTP com sessão, ícones e formatadores. `kernel/` (composer): sessão do core, tenant, funcionalidade, auditoria, outbox e chamada entre módulos | — | — |
+| `thalamus2-core-api` e `thalamus2-core-web` | `-api`: login, usuário mestre, empresas, grupos econômicos, perfis, permissões, cofre Omie; valida a sessão para os outros backends. `-web`: casca com login, home, menu, troca de empresa, usuários e perfis, empresas e integração Omie; carrega os módulos | `t2_core` | 8000 / 5170 |
+| `thalamus2-pessoas-api` e `thalamus2-pessoas-web` | Setores, cargos, posições, colaboradores, vagas, candidatos, admissão, desligamento | `t2_pessoas` | 8001 / 5171 |
+| `thalamus2-comercial-api` e `thalamus2-comercial-web` | Parceiros (clientes, fornecedores, transportadoras) e CRM (oportunidades, funil, agenda, propostas) | `t2_comercial` | 8002 / 5172 |
+| `thalamus2-engenharia-api` e `thalamus2-engenharia-web` | Produtos, classes, estruturas, ciclo de vida e dados fiscais do item | `t2_engenharia` | 8003 / 5173 |
+| `thalamus2-financas-api` e `thalamus2-financas-web` | Orçamento anual por setor e categoria | `t2_orcamentos` | 8004 / 5174 |
+| `thalamus2-ui` | Pacote npm das webs: design system, componentes base, cliente HTTP com sessão, ícones e formatadores | — | — |
+| `thalamus2-kernel` | Pacote composer das APIs: sessão do core, tenant, funcionalidade, auditoria, outbox e chamada entre módulos | — | — |
 | `thalamus2-infra` | `docker compose` local, manifestos Kubernetes e runbooks | — | — |
 
-O `thalamus-2-core` virou a pasta `api` de `thalamus2-core`.
+O `thalamus-2-core` virou o `thalamus2-core-api`.
 
 ### Ficam só no mockup, por enquanto
 
@@ -53,11 +56,11 @@ Compras, Requisições, Almoxarifado, Operações, Serviços e Contratos (assist
 
 ```mermaid
 flowchart LR
-  browser[Navegador] --> shell["thalamus2-core/web (casca)"]
-  shell -->|remoteEntry| pessoas["thalamus2-pessoas/web"]
-  shell -->|remoteEntry| comercial["thalamus2-comercial/web"]
-  shell -->|remoteEntry| engenharia["thalamus2-engenharia/web"]
-  shell -->|remoteEntry| financas["thalamus2-financas/web"]
+  browser[Navegador] --> shell["thalamus2-core-web (casca)"]
+  shell -->|remoteEntry| pessoas["thalamus2-pessoas-web"]
+  shell -->|remoteEntry| comercial["thalamus2-comercial-web"]
+  shell -->|remoteEntry| engenharia["thalamus2-engenharia-web"]
+  shell -->|remoteEntry| financas["thalamus2-financas-web"]
 ```
 
 - A casca usa Module Federation (`@module-federation/vite`). Cada módulo publica um `remoteEntry.js` e expõe `./module`: rotas, itens de menu e o manual do módulo.
@@ -71,7 +74,7 @@ flowchart LR
 ```mermaid
 flowchart LR
   web["web do módulo"] -->|Bearer| api["api do módulo"]
-  api -->|"GET /api/internal/session"| core["thalamus2-core/api"]
+  api -->|"GET /api/internal/session"| core["thalamus2-core-api"]
   api --> schema[(schema do módulo)]
   api -->|leitura HTTP| other["api de outro módulo"]
   api --> outbox[(outbox no próprio schema)]
@@ -118,11 +121,12 @@ O catálogo de funcionalidades do core (`FunctionalityCatalog.php`) é o mesmo d
 ### Como uma mudança sai do mockup
 
 1. Contrato `docs/contrato-backend-<modulo>.md` revisado, com a seção "Entrega oficial" dizendo o que está no oficial, o que ficou escondido e o que é simulação.
-2. Regras de `src/domain` viram serviços em `api/`, com teste PHPUnit para cada teste de `src/tests` que cobre a regra.
-3. As views do mockup são **copiadas** para `web/`, o mais literal possível. Cada `web/` tem um adaptador (`src/stores/<modulo>.ts`) que carrega da API e expõe a forma da store do mockup, para a cópia mudar pouco. Rotas e `meta.title` iguais às do mockup.
-4. O CSS não é copiado por módulo: `thalamus2-shared/ui/scripts/sync-mockup.ps1` copia o `style.css` e os tokens do mockup para `thalamus2-shared/ui/src/mockup/`. Classe nova no mockup chega ao oficial rodando o script. `official.css` só tem as classes que o mockup não tem (login, módulo fora do ar).
-5. Manual do módulo vai no manifesto do `web/` (`defineModule`).
-6. Pronto quando testes e build passam nas duas pastas do módulo e o fluxo é feito de ponta a ponta no navegador, comparado com o mockup.
+2. Regras de `src/domain` viram serviços no `thalamus2-<modulo>-api`, com teste PHPUnit para cada teste de `src/tests` que cobre a regra.
+3. As views do mockup são **copiadas** para o `thalamus2-<modulo>-web`, o mais literal possível. Cada `-web` tem um adaptador (`src/stores/<modulo>.ts`) que carrega da API e expõe a forma da store do mockup, para a cópia mudar pouco. Rotas e `meta.title` iguais às do mockup.
+4. O CSS não é copiado por módulo: `thalamus2-ui/scripts/sync-mockup.ps1` copia o `style.css` e os tokens do mockup para `thalamus2-ui/src/mockup/`. Classe nova no mockup chega ao oficial rodando o script. `official.css` só tem as classes que o mockup não tem (login, módulo fora do ar).
+5. Manual do módulo vai no manifesto do `-web` (`defineModule`).
+5a. Guias por tela (`src/tour/steps.ts` do mockup) seguem o mesmo caminho, e estão **desligados por enquanto** (código comentado; reativar depois que o sistema estiver fechado): o motor e o gatilho ficam em `thalamus2-ui` (`tour.ts`, `TourGuide.vue`) e na casca (`src/tours.ts` do `thalamus2-core-web`); cada módulo entrega os passos no campo `tours` do manifesto, pela chave de `tourKey`. Passo cujo alvo `data-tour` não existe no oficial, ou que depende de gaveta de registro ou de módulo ainda não oficial, sai do guia oficial e a saída fica registrada no relatório da entrega.
+6. Pronto quando testes e build passam nos dois repositórios do módulo e o fluxo é feito de ponta a ponta no navegador, comparado com o mockup.
 
 ### Grupo econômico no oficial
 
@@ -130,7 +134,7 @@ A sessão do core (`/api/internal/session` e `/api/me`) devolve `group_tenants` 
 
 ## Verificação por repositório
 
-Em `web/` e em `thalamus2-shared/ui`:
+Nos repositórios `-web` e em `thalamus2-ui`:
 
 ```bash
 npx vue-tsc --noEmit
@@ -138,7 +142,7 @@ npx vitest run
 npm run build
 ```
 
-Em `api/` e em `thalamus2-shared/kernel`:
+Nos repositórios `-api` e em `thalamus2-kernel`:
 
 ```bash
 composer validate
@@ -147,6 +151,6 @@ php artisan test
 
 ## Subir tudo na máquina
 
-Com Docker: `docker compose up` em `thalamus2-infra/local`. Sobe o MySQL com os cinco schemas e um usuário por schema, as cinco APIs e os cinco frontends.
+Com Docker: `docker compose up` em `thalamus2-infra/local`. Sobe o MySQL com os cinco schemas e um usuário por schema, as cinco APIs e os cinco frontends, cada um a partir do seu repositório.
 
-Sem Docker: `thalamus2-infra/local/dev.ps1` sobe cada `api/` com SQLite próprio (um arquivo por schema) e cada `web/` com `npm run dev`.
+Sem Docker: `thalamus2-infra/local/dev.ps1` sobe cada `-api` com SQLite próprio (um arquivo por schema) e cada `-web` com `npm run dev`.

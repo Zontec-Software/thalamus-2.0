@@ -336,7 +336,7 @@ function applyChange(mode: 'mesmos' | 'novo') {
             <table class="dense">
               <thead><tr><th>Registro</th><th>Com quem</th><th>Situação</th></tr></thead>
               <tbody>
-                <tr v-for="proposal in proposals" :key="proposal.id" class="clickable" @click="ui.openRecord('proposal', proposal.id)">
+                <tr v-for="proposal in proposals" :key="proposal.id" class="clickable" @click="router.push(`/pedidos/proposta/${proposal.id}`)">
                   <td class="code">{{ proposal.id }} · proposta</td>
                   <td>{{ store.partnerName(proposal.partnerId) }}</td>
                   <td><StatusBadge :value="proposal.status" /></td>

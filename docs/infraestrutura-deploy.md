@@ -12,7 +12,7 @@ Base da decisão:
 
 Status: **em construção**. As decisões fechadas estão na seção 14. O que ainda depende do DevOps está na seção 15.
 
-> **Revisão de 04/11/2026.** O sistema oficial passou a ter um repositório por módulo da home (`thalamus2-<modulo>`), com o Laravel e o schema do módulo em `api/` e o frontend remoto em `web/`, carregado pela casca `thalamus2-core/web`. Este repositório (`thalamus-2.0`) fica como mockup geral. A lista completa e as regras estão em `docs/repositorios-oficiais.md`. As seções abaixo já refletem a decisão; onde o texto antigo falava em "um Laravel só" e "uma SPA", vale o novo.
+> **Revisão de 04/11/2026.** O sistema oficial passou a ter um repositório por módulo da home (`thalamus2-<modulo>`), com o Laravel e o schema do módulo em `thalamus2-<modulo>-api` e o frontend remoto em `thalamus2-<modulo>-web` (dois repositórios por módulo desde 27/11/2026, para o deploy), carregado pela casca `thalamus2-core-web`. Este repositório (`thalamus-2.0`) fica como mockup geral. A lista completa e as regras estão em `docs/repositorios-oficiais.md`. As seções abaixo já refletem a decisão; onde o texto antigo falava em "um Laravel só" e "uma SPA", vale o novo.
 
 ---
 
@@ -57,9 +57,9 @@ Resumo do que vale para o 2.0:
 ```mermaid
 flowchart LR
   U[Navegador / tablet] -->|HTTPS| ING[Ingress + TLS]
-  ING --> WEB[thalamus2-core/web<br/>casca Vue 3]
+  ING --> WEB[thalamus2-core-web<br/>casca Vue 3]
   WEB -->|remoteEntry| MWEB[thalamus2-modulo/web]
-  ING --> CORE[thalamus2-core/api]
+  ING --> CORE[thalamus2-core-api]
   ING --> API[thalamus2-modulo/api]
   API -->|sessão| CORE
   CORE --> DBC[(schema t2_core)]
@@ -74,11 +74,11 @@ flowchart LR
 Princípios:
 
 1. **Plataforma conhecida, disciplina nova.** GitHub Actions, registro de imagens e Kubernetes com Rancher. A publicação usa tag imutável, manifesto no git e promoção da mesma imagem.
-2. **Uma casca, módulos remotos.** A casca `thalamus2-core/web` tem login, menu e home; cada módulo é um remoto de Module Federation com build e imagem próprios. O navegador baixa só o módulo aberto.
+2. **Uma casca, módulos remotos.** A casca `thalamus2-core-web` tem login, menu e home; cada módulo é um remoto de Module Federation com build e imagem próprios. O navegador baixa só o módulo aberto.
 3. **Repositório por módulo.** Cada módulo da home tem `-web` e `-api`. Cada API tem o próprio schema na mesma instância MySQL. Todo dado de negócio pertence a uma empresa (`tenant_id`). Módulo não consulta o schema alheio; pede o dado à API daquele módulo.
 4. **Um processo por papel.** HTTP, workers e scheduler são deployments diferentes da mesma imagem.
 5. **Estado fora do pod.** Banco, Redis e armazenamento de objetos guardam o que precisa sobreviver a um reinício.
-6. **Autenticação própria.** Usuários, perfis, empresas, grupos econômicos e sessão nascem no schema `t2_core`, no `thalamus2-core/api`. As outras APIs validam o token nele. Perfis concedem funcionalidades e podem ser atribuídos em conjunto; Admin é imutável e sempre recebe tudo.
+6. **Autenticação própria.** Usuários, perfis, empresas, grupos econômicos e sessão nascem no schema `t2_core`, no `thalamus2-core-api`. As outras APIs validam o token nele. Perfis concedem funcionalidades e podem ser atribuídos em conjunto; Admin é imutável e sempre recebe tudo.
 
 O modelo completo de tenant, grupo econômico, autorização consolidada e propagação de contexto está em `docs/multitenancy.md`.
 
@@ -115,7 +115,7 @@ A análise acima foi feita para uma SPA única. A decisão passou a ser **uma ca
 
 | Camada | Como fica |
 | --- | --- |
-| Módulo | Repositório `thalamus2-<modulo>/web`, que expõe `./module` (rotas, menu, manual) |
+| Módulo | Repositório `thalamus2-<modulo>-web`, que expõe `./module` (rotas, menu, manual) |
 | Carregamento | Module Federation. Quem abre Orçamentos baixa o remoto de Finanças |
 | Visual e sessão | `thalamus2-ui` (design system e cliente HTTP); um login e um menu, na casca |
 | Publicação | Uma imagem por `-web`; a casca responde no domínio do ERP e lê os endereços dos remotos em `/config.js` |
@@ -135,7 +135,7 @@ Um par `-web`/`-api` por módulo da home, mais a base. A lista completa, com por
 | --- | --- |
 | `thalamus-2.0` | Mockup geral, com todos os módulos |
 | `thalamus2-core` | `api/`: antigo `thalamus-2-core`. Login, empresas, grupos, perfis, cofre Omie e validação de sessão. `web/`: casca |
-| `thalamus2-shared` | Pacotes compartilhados: `ui/` (npm) e `kernel/` (composer) |
+| `thalamus2-ui` e `thalamus2-kernel` | Pacotes compartilhados: `thalamus2-ui` (npm, das webs) e `thalamus2-kernel` (composer, das APIs). Antes eram um só, `thalamus2-shared` |
 | `thalamus2-pessoas`, `thalamus2-comercial`, `thalamus2-engenharia`, `thalamus2-financas` | Módulos revisados, cada um com `api/` e `web/` |
 | `thalamus2-infra` | `docker compose` local, manifestos Kubernetes (Kustomize), políticas e runbooks |
 
@@ -156,13 +156,13 @@ O scheduler e as migrations ficam definidos no git, no mesmo repositório de inf
 
 ### 5.3 Um Laravel por módulo
 
-Cada `api/` tem a forma padrão do Laravel (`app/Domain`, `app/Http`, `database/migrations`) e depende do `thalamus2-shared/kernel`.
+Cada repositório `-api` tem a forma padrão do Laravel (`app/Domain`, `app/Http`, `database/migrations`) e depende do `thalamus2-kernel`.
 
 Regras desde o primeiro commit:
 
 - Cada API usa só o próprio schema, com usuário limitado a esse schema. Toda tabela de negócio recebe `tenant_id`.
 - API não lê o schema de outra. O dado alheio entra por HTTP à API daquele módulo, repassando o token do usuário, ou por evento.
-- O `thalamus2-core/api` é a única fonte de usuário, empresa, grupo econômico e permissão. As outras APIs resolvem a sessão em `GET /api/internal/session`, com chave interna e cache curto.
+- O `thalamus2-core-api` é a única fonte de usuário, empresa, grupo econômico e permissão. As outras APIs resolvem a sessão em `GET /api/internal/session`, com chave interna e cache curto.
 - Eventos de domínio (`PrevisaoRegistrada`, `NotaOmieRecebida`) passam por uma tabela de *outbox* no schema de quem emite e saem pela fila.
 
 ---
@@ -321,7 +321,7 @@ Toda geração de código com IA, por módulo, segue:
 
 | Fase | Entregas | Pronto quando |
 | --- | --- | --- |
-| **0. Acesso** | Login, empresas, grupos econômicos e permissões no schema `t2_core` do `thalamus2-core/api`, com a casca `thalamus2-core/web`. O mockup geral continua usável | Uma pessoa entra com usuário e senha, escolhe a empresa e percorre o sistema que já existe |
+| **0. Acesso** | Login, empresas, grupos econômicos e permissões no schema `t2_core` do `thalamus2-core-api`, com a casca `thalamus2-core-web`. O mockup geral continua usável | Uma pessoa entra com usuário e senha, escolhe a empresa e percorre o sistema que já existe |
 | **1. Plataforma** | Imagens em `devroboflex`, `thalamus2-infra` e o schema `t2_core` no MySQL já operado | O Core sobe em homologação pela esteira, com a mesma imagem que poderá ir a produção |
 | **2. Módulo em evolução** | Schema e pasta daquele módulo dentro do mesmo Laravel, no padrão da seção 12. Os outros módulos seguem no frontend | O módulo evoluído usa a própria API e o restante do fluxo continua operável |
 | **3. Produção desse módulo** | Backup com restauração testada, probes, runbook e a conta Omie da parte que esse módulo possui | Esse módulo em produção, com as outras telas ainda disponíveis |
@@ -330,7 +330,7 @@ Toda geração de código com IA, por módulo, segue:
 
 ## 14. Decisões fechadas
 
-1. **Repositório por módulo (04/11/2026):** `thalamus-2.0` fica como mockup geral. O oficial tem um repositório por módulo, com `api/` e `web/` dentro: `thalamus2-core` (core e casca), `thalamus2-pessoas`, `thalamus2-comercial`, `thalamus2-engenharia` e `thalamus2-financas`, mais o pacote `thalamus2-shared` (`ui/` e `kernel/`). Imagens e deployments continuam separados por camada. Um schema por API, na mesma instância MySQL. Banco começa vazio. Login e permissão, no `t2_core`, vêm antes da publicação. Indicadores não têm schema. Ver `docs/repositorios-oficiais.md`.
+1. **Repositório por módulo (04/11/2026):** `thalamus-2.0` fica como mockup geral. O oficial tinha um repositório por módulo, com `api/` e `web/` dentro. **Revisão de 27/11/2026:** por causa do deploy, backend e frontend passaram a repositórios separados, `thalamus2-<modulo>-api` e `thalamus2-<modulo>-web`, para `core` (core e casca), `pessoas`, `comercial`, `engenharia` e `financas`, mais os pacotes `thalamus2-kernel` (composer) e `thalamus2-ui` (npm), que substituem o `thalamus2-shared`. Cada repositório gera a própria imagem e o próprio pipeline. Um schema por API, na mesma instância MySQL. Banco começa vazio. Login e permissão, no `t2_core`, vêm antes da publicação. Indicadores não têm schema. Ver `docs/repositorios-oficiais.md`.
 2. **Registro de imagens:** Docker Hub da organização, em `devroboflex`, como já operado hoje.
 3. **MySQL e Redis:** permanecem na hospedagem já usada. O 2.0 cria schemas e prefixos novos. Não se contrata serviço gerenciado nesta fase.
 4. **Login e permissão antes do deploy.** O ERP só é publicado depois que o usuário entra com credencial própria e a API restringe empresa, grupo e ação.
