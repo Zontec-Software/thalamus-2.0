@@ -21,7 +21,7 @@ import * as training from '../domain/training'
 import * as patrimony from '../domain/patrimony'
 import * as registry from '../domain/registry'
 import { profileCan, syncAccessCatalog } from '../domain/access'
-import { provisionCompany, saveEconomicGroup, saveOmieConnection } from '../domain/platform'
+import { provisionTenant, removeOmieConnection, saveCompany as saveCompanyRecord, saveOmieConnection, setCompanyStatus as setCompanyStatusRecord } from '../domain/platform'
 import type { ErpState } from '../domain/engine'
 import { createSeedState } from '../mocks/seed'
 import type { OmieGateway } from '../services/omie/gateway'
@@ -29,7 +29,7 @@ import { MockOmieGateway } from '../services/omie/mockOmieGateway'
 import type { AccessProfile, ApprovalRole, FiscalSnapshot, FunctionalityId, MaintenanceOrder, NewActivityFile, NewActivityInput, NonConformity, Opportunity, Proposal, Resource, Role, SalesOrder, UnitConversion } from '../types/domain'
 import { useUiStore } from './ui'
 
-const STORAGE_KEY = 'thalamus-erp-v72'
+const STORAGE_KEY = 'thalamus-erp-v73'
 
 /** Versões anteriores ficam no navegador e estouram a cota. Não há migração: a chave atual é a única que vale. */
 function forgetOlderSaves() {
@@ -158,7 +158,7 @@ export const useErpStore = defineStore('erp', () => {
     if (!can('organizacao.acessos.gerir')) throw new Error('Sem permissão para gerir acessos')
     if (!tenantId()) throw new Error('Selecione a empresa antes de alterar um perfil')
     try {
-      organization.setCompanyProfile(state, tenantId(), userId, profileId, assigned, actor(), can('organizacao.consultar_consolidado'))
+      organization.setCompanyProfile(state, tenantId(), userId, profileId, assigned, actor())
     } catch (error) {
       throw new Error(error instanceof Error ? error.message : 'Não foi possível alterar o perfil')
     }
@@ -352,7 +352,7 @@ export const useErpStore = defineStore('erp', () => {
   const saveClientRegistration = bind(partners.saveClientRegistration, 'Cadastro salvo')
 
   /* Rotina comercial por perfil. A permissão é conferida aqui e o escopo (próprio, equipe, grupo) também. */
-  const crmViewer = (): crmEffort.CrmViewer => ({ userId: ui.sessionUserId, team: can('crm.equipe.consultar'), all: can('crm.equipe.consultar') && (can('crm.consultar_consolidado') || isAccessAdministrator()) })
+  const crmViewer = (): crmEffort.CrmViewer => ({ userId: ui.sessionUserId, team: can('crm.equipe.consultar'), all: can('crm.equipe.consultar') && isAccessAdministrator() })
   const crmSellers = (tenantIds: string[]) => crmEffort.sellersInScope(state, tenantIds, crmViewer())
   const saveDiscovery = bind(enterprise.saveDiscovery, 'Discovery salvo')
   const startImplementation = bind(enterprise.startImplementation, opportunity => `${opportunity.id}: implantação iniciada`)
@@ -468,26 +468,10 @@ export const useErpStore = defineStore('erp', () => {
     run(() => budget.setCategoryAssignment(state, tenantId(), id, { responsibleUserId, executorSectorId }, actor(), budgetRole('orcamentos.categorias.gerir')), 'Responsável e executor salvos')
   const createBudgetGroup = (code: string, name: string) =>
     run(() => budget.createBudgetGroup(state, tenantId(), { code, name }, actor(), budgetRole('orcamentos.categorias.gerir')), 'Categoria mãe criada')
-  const createPlannedCompany = (input: { legalName: string; tradeName: string; document: string; city: string; adminName: string; adminEmail: string }) =>
-    run(() => {
-      requireFeature('orcamentos.planejamento.gerir')
-      const groupId = state.tenants.find(entry => entry.id === tenantId())?.groupId
-      if (!groupId) throw new engine.DomainError('A empresa ativa não está num grupo')
-      const created = provisionCompany(state, input)
-      const tenant = state.tenants.find(entry => entry.id === created.tenantId)
-      if (tenant) tenant.groupId = groupId
-      ui.activeTenantId = created.tenantId
-      return created
-    }, 'Empresa criada no grupo, com orçamento vazio')
   const saveBudgetSimulation = (year: string) =>
     run(() => budget.saveBudgetSimulation(state, tenantId(), year, actor(), budgetRole('orcamentos.planejamento.gerir')), 'Simulação salva')
   const applyBudgetSimulation = (year: string) =>
     run(() => budget.applyBudgetSimulation(state, tenantId(), year, actor(), budgetRole('orcamentos.planejamento.gerir')), 'Simulação aplicada ao orçamento')
-  const requireGroupPlanning = () => { requireFeature('orcamentos.consultar_consolidado'); requireFeature('orcamentos.planejamento.gerir') }
-  const applyGroupGrowth = (groupId: string, year: string, growthPct: number, reason = '') =>
-    run(() => { requireGroupPlanning(); return budget.applyGroupGrowth(state, groupId, year, growthPct, reason, actor(), ui.role) }, perTenant => `Planejamento aplicado a ${perTenant.length} empresa(s) do grupo`)
-  const applyGroupRevenueTarget = (groupId: string, year: string, targetRevenue: number, reason = '') =>
-    run(() => { requireGroupPlanning(); return budget.applyGroupRevenueTarget(state, groupId, year, targetRevenue, reason, actor(), ui.role) }, result => `Meta do grupo aplicada: ${result.growthPct >= 0 ? '+' : ''}${result.growthPct}% a cada empresa`)
   const createUser = (input: Omit<Parameters<typeof enterprise.createUser>[1], 'role'> & { profileId: string }) => run(() => {
     requireFeature('organizacao.acessos.gerir')
     const profile = state.accessProfiles.find(entry => entry.id === input.profileId && entry.tenantId === tenantId())
@@ -519,12 +503,7 @@ export const useErpStore = defineStore('erp', () => {
   const removePosition = bind(organization.removePosition, position => `Posição ${position.name} removida do organograma`)
   const placeSector = bind(organization.placeSector, 'Lugar do setor atualizado')
   const setSectorLeadership = bind(organization.setSectorLeadership, 'Liderança do setor atualizada')
-  const suggestIdentity = bind(organization.suggestIdentity, 'Sugestão registrada. Os cadastros não foram unidos.')
-  const confirmIdentity = bind(organization.confirmIdentity, 'Ligação confirmada')
-  const refuseIdentity = bind(organization.refuseIdentity, 'Sugestão recusada')
-  const addProjectParticipation = bind(organization.addProjectParticipation, 'Participação registrada sem levar dado sensível')
   const grantCompanyAccess = bind(organization.grantCompanyAccess, 'Acesso concedido sem novo vínculo')
-  const openLinkedEmployment = bind(organization.openLinkedEmployment, result => `${result.person.fullName} com vínculo na empresa`)
   const resetPin = bind(organization.resetPin, 'PIN redefinido. O valor não é exibido.')
   function provisionDirectoryAccount(personId: string, email: string) {
     try {
@@ -771,30 +750,44 @@ export const useErpStore = defineStore('erp', () => {
     }, 1500)
   }
 
-  function createCompany(input: Parameters<typeof provisionCompany>[1]) {
+  /** O mestre da plataforma só abre o tenant (a organização que usa o ERP). Empresas e chaves ficam na Administração. */
+  function createTenant(input: Parameters<typeof provisionTenant>[1]) {
     return run(() => {
-      if (!isPlatformMaster()) throw new Error('Somente o usuário mestre cadastra empresas')
-      const created = provisionCompany(state, input)
-      engine.log(state, 'Plataforma', actor(), `Empresa ${input.tradeName || input.legalName} cadastrada`)
+      if (!isPlatformMaster()) throw new Error('Somente o usuário mestre cadastra tenants')
+      const created = provisionTenant(state, input)
+      engine.log(state, 'Plataforma', actor(), `Tenant ${input.tradeName || input.legalName} cadastrado`)
       return created.tenantId
     })
   }
 
-  function saveGroup(input: Parameters<typeof saveEconomicGroup>[1]) {
-    return run(() => {
-      if (!isPlatformMaster()) throw new Error('Somente o usuário mestre cadastra grupos econômicos')
-      saveEconomicGroup(state, input)
-      engine.log(state, 'Plataforma', actor(), `Grupo econômico ${input.name} atualizado`)
-    }, 'Grupo econômico salvo')
-  }
+  /** Empresa do Grupo (Roboflex, Zontec...): cadastro interno do tenant, sem dado isolado. */
+  const saveCompany = (input: Parameters<typeof saveCompanyRecord>[2]) => run(() => {
+    requireFeature('modulo.empresas.gerir')
+    const company = saveCompanyRecord(state, tenantId(), input)
+    engine.log(state, 'Administração', actor(), `Empresa ${company.tradeName} ${input.id ? 'atualizada' : 'cadastrada'}`, undefined, company.id)
+    return company
+  }, 'Empresa salva')
 
-  function configureOmie(tenant: string, appKey: string, accountLabel: string, secretProvided: boolean) {
-    return run(() => {
-      if (!isPlatformMaster()) throw new Error('Somente o usuário mestre configura o Omie')
-      saveOmieConnection(state, tenant, appKey, accountLabel, secretProvided)
-      engine.log(state, 'Plataforma', actor(), `Vínculo Omie da empresa ${tenant} atualizado`)
-    }, 'Vínculo Omie registrado. A conexão real ainda é simulação.')
-  }
+  const setCompanyStatus = (companyId: string, status: 'Ativa' | 'Inativa') => run(() => {
+    requireFeature('modulo.empresas.gerir')
+    const company = setCompanyStatusRecord(state, tenantId(), companyId, status)
+    engine.log(state, 'Administração', actor(), `Empresa ${company.tradeName} ${status === 'Ativa' ? 'reativada' : 'inativada'}`, undefined, company.id)
+    return company
+  }, 'Situação da empresa atualizada')
+
+  /** Chave do Omie de uma empresa. O segredo nunca volta para a tela; só se ele foi informado. */
+  const saveOmieKey = (input: Parameters<typeof saveOmieConnection>[2]) => run(() => {
+    requireFeature('integracao.chave.gerir')
+    const connection = saveOmieConnection(state, tenantId(), input)
+    engine.log(state, 'Administração', actor(), `Chave do Omie da empresa ${connection.companyId} atualizada`, undefined, connection.id)
+    return connection
+  }, 'Chave registrada. A conexão real ainda é simulação.')
+
+  const removeOmieKey = (connectionId: string) => run(() => {
+    requireFeature('integracao.chave.gerir')
+    removeOmieConnection(state, tenantId(), connectionId)
+    engine.log(state, 'Administração', actor(), 'Chave do Omie removida', undefined, connectionId)
+  }, 'Chave removida')
 
   function resetDemo() {
     Object.assign(state, createSeedState())
@@ -805,7 +798,7 @@ export const useErpStore = defineStore('erp', () => {
   return {
     state, customerName, partnerName, serviceName, item, itemLabel, resourceName, stage, progress, risks, opsOf, available, reserved, incoming, tasks,
     machineState, eventsOf, can, isAccessAdministrator, isPlatformMaster, effectiveProfiles, previewProfile, enterPlatform, enterCompany, saveAccessProfile, createAccessProfile, assignProfile,
-    createCompany, saveGroup, configureOmie,
+    createTenant, saveCompany, setCompanyStatus, saveOmieKey, removeOmieKey,
     planOrder, syncOmie, advanceRequisition, pickOp, scheduleOp, adjustStock, startOperation,
     pauseOperation, reportProduction, finishOperation, approveFirstPiece, raiseAlert, resolveAlert, approveInspection, rejectInspection,
     updateNc, confirmShipment, shipOrder, createMaintenance, advanceMaintenance, retrySync, resetDemo,
@@ -831,7 +824,7 @@ export const useErpStore = defineStore('erp', () => {
     createTechnicalOrder, scheduleTechnicalOrder, updateTechnicalOrder, addTechnicalPart, advanceTechnicalOrder, cancelTechnicalOrder,
     createProject, addMilestone, toggleMilestone, setProjectStatus, addProjectRisk, recordProjectResult,
     createBudget, distributeGroupBudget, setAnnualBudget, adjustBudget, createBudgetCategory, updateBudgetCategory, configureBudget, decideBudgetException, acknowledgeBudgetAlert, linkBudgetInvoice,
-    applyBudgetGrowth, applyRevenueTarget, applyBudgetApproach, applyPriorSeasonality, setMonthlyBudget, setSectorAllocations, setCategoryAssignment, createBudgetGroup, createPlannedCompany, saveBudgetSimulation, applyBudgetSimulation, applyGroupGrowth, applyGroupRevenueTarget,
-    createUser, linkAccountToPerson, updateUser, updatePerson, setPersonPhoto, updateEmployment, createSector, createJob, updateJob, createJobLevel, renameJobLevel, moveJobLevel, removeJobLevel, createShift, renameShift, removeShift, createPosition, updatePosition, removePosition, placeSector, setSectorLeadership, suggestIdentity, confirmIdentity, refuseIdentity, addProjectParticipation, grantCompanyAccess, openLinkedEmployment, resetPin, provisionDirectoryAccount, retryDirectoryAccount, createJobOpening, updateJobOpening, setJobStatus, addPeopleChecklistItem, registerCandidate, noteCandidateView, prepareBriefing, reviewBriefing, scheduleInterview, setInterviewConfirmation, recordSelectionResult, setApplicationStage, setPeopleChecklistItem, hireCandidate, changeAssignment, recordReview, startOffboarding, revokeAccess, closeOffboarding, createPartner, updatePartnerMaster, addPartnerContact, setPartnerVertical, addPartnerAddress, addPartnerPattern, removePartnerPattern, addPatternFiles, removePatternFile, addPartnerRole, inactivatePartnerRole, registerAnnualBilling, decideAbcSuggestion, setItemCriticality, createService, updateService, setServiceStatus, openServiceRoutingChange, createAsset, updateAsset, createResource, updateResource, inactivateResource, reactivateResource, removeResource,
+    applyBudgetGrowth, applyRevenueTarget, applyBudgetApproach, applyPriorSeasonality, setMonthlyBudget, setSectorAllocations, setCategoryAssignment, createBudgetGroup, saveBudgetSimulation, applyBudgetSimulation,
+    createUser, linkAccountToPerson, updateUser, updatePerson, setPersonPhoto, updateEmployment, createSector, createJob, updateJob, createJobLevel, renameJobLevel, moveJobLevel, removeJobLevel, createShift, renameShift, removeShift, createPosition, updatePosition, removePosition, placeSector, setSectorLeadership, grantCompanyAccess, resetPin, provisionDirectoryAccount, retryDirectoryAccount, createJobOpening, updateJobOpening, setJobStatus, addPeopleChecklistItem, registerCandidate, noteCandidateView, prepareBriefing, reviewBriefing, scheduleInterview, setInterviewConfirmation, recordSelectionResult, setApplicationStage, setPeopleChecklistItem, hireCandidate, changeAssignment, recordReview, startOffboarding, revokeAccess, closeOffboarding, createPartner, updatePartnerMaster, addPartnerContact, setPartnerVertical, addPartnerAddress, addPartnerPattern, removePartnerPattern, addPatternFiles, removePatternFile, addPartnerRole, inactivatePartnerRole, registerAnnualBilling, decideAbcSuggestion, setItemCriticality, createService, updateService, setServiceStatus, openServiceRoutingChange, createAsset, updateAsset, createResource, updateResource, inactivateResource, reactivateResource, removeResource,
   }
 })

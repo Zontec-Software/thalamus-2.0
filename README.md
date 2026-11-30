@@ -29,7 +29,7 @@ Os dados são fictícios e ficam salvos no navegador. Para voltar ao cenário in
 - **Operações:** Planejamento, Produção, Qualidade e Tablet com revisão congelada na OP.
 - **Serviços:** Manutenção preventiva/corretiva e Assistência Técnica pós-venda.
 - **Gestão:** Indicadores, Projetos e tarefas por papel.
-- **Finanças:** DRE (entre dois meses, da empresa ou do grupo, com a leitura do período) e Orçamentos por categoria e setor utilizador. Contas a pagar e a receber estão em estruturação; o título, o banco e a contabilidade ficam no Omie.
+- **Finanças:** DRE (entre dois meses, com a leitura do período) e Orçamentos por categoria e setor utilizador. Contas a pagar e a receber estão em estruturação; o título, o banco e a contabilidade ficam no Omie.
 
 Troque o **Perfil** no topo para ver o sistema como PCP, Compras, Almoxarifado, Qualidade, Expedição etc. O menu, as tarefas e as permissões mudam conforme o papel.
 

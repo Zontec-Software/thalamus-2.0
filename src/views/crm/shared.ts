@@ -30,16 +30,11 @@ export function useCrmLists() {
   }
 }
 
-/** Vendedor e grupo valem para todas as abas do CRM. */
-export const crmScope = reactive({ owner: '', groupId: '', funnel: '' as '' | OpportunityFunnel, solution: '' })
+/** Vendedor, funil e solução valem para todas as abas do CRM. */
+export const crmScope = reactive({ owner: '', funnel: '' as '' | OpportunityFunnel, solution: '' })
 
 export const lifeOf = (entry: Opportunity) => opportunityIsWon(entry) ? 'won' as const : entry.stage === 'Perdido' ? 'lost' as const : 'open' as const
 
-export const CRM_COMPANIES = [
-  { id: 'tenant-roboflex', label: 'Roboflex' },
-  { id: 'tenant-roboflex-sul', label: 'Zontec' },
-  { id: 'tenant-locacoes', label: 'Locações' },
-] as const
 export const DEAL_TYPES = ['Venda', 'Locação', 'Recorrente'] as const
 
 export type OpportunityColumn = 'id' | 'client' | 'stage' | 'owner' | 'temperature' | 'source' | 'segment' | 'close' | 'created' | 'tenant'
@@ -97,15 +92,11 @@ export function attentionOf(entry: Opportunity, today: string) {
   return signals
 }
 
-/** Oportunidades e propostas dentro da empresa ativa ou do grupo autorizado, e do vendedor escolhido. */
+/** Oportunidades e propostas do tenant ativo e do vendedor escolhido. */
 export function useCrmScope() {
   const store = useErpStore()
   const ui = useUiStore()
-  const canGroup = computed(() => store.can('crm.consultar_consolidado'))
-  const tenantIds = computed(() => {
-    if (!canGroup.value || !crmScope.groupId) return [ui.activeTenantId]
-    return store.state.tenants.filter(entry => entry.groupId === crmScope.groupId && entry.status === 'Ativa').map(entry => entry.id)
-  })
+  const tenantIds = computed(() => [ui.activeTenantId])
   const inScope = (tenantId?: string) => !tenantId || tenantIds.value.includes(tenantId)
   /** Sem a chave da equipe, o vendedor enxerga só o que é dele. */
   const canTeam = computed(() => store.can('crm.equipe.consultar'))
@@ -118,5 +109,5 @@ export function useCrmScope() {
     .filter(entry => !entry.platformMaster && (entry.role === 'Comercial' || entry.role === 'Supervisão comercial' || entry.role === 'Gestor' || entry.role === 'Admin') && (canTeam.value || entry.id === ui.sessionUserId))
     .map(entry => [entry.id, entry])).values()])
   const tenantName = (id?: string) => store.state.tenants.find(entry => entry.id === (id ?? ui.activeTenantId))?.tradeName ?? '—'
-  return { canGroup, canTeam, owner, tenantIds, inScope, opportunities, proposals, sellers, tenantName, grouped: computed(() => tenantIds.value.length > 1) }
+  return { canTeam, owner, tenantIds, inScope, opportunities, proposals, sellers, tenantName }
 }

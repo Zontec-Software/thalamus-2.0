@@ -30,7 +30,6 @@ Repositório `thalamus2-comercial`: API em `api/` (schema `t2_comercial`) e tela
 | `modulo.crm.consultar` | Ler oportunidades, agenda, propostas, metas e painel |
 | `modulo.crm.gerir` | Criar e alterar oportunidades, atividades e propostas, e gravar a meta comercial do ano |
 | `crm.desconto.aprovar` | Aprovar ou devolver proposta Em aprovação (desconto acima do limite). Quem pediu não aprova |
-| `crm.consultar_consolidado` | Ler oportunidades, propostas e metas das empresas do grupo que a sessão pode ler. Só leitura |
 
 ## Regras
 
@@ -54,7 +53,7 @@ Repositório `thalamus2-comercial`: API em `api/` (schema `t2_comercial`) e tela
 - **Pedido:** o aceite grava `PropostaAceita` no `kernel_outbox` na mesma transação, com parceiro (documento e razão social), condição de pagamento, data sugerida, total e linhas (`product_id`, `product_code`, quantidade e preço). A publicação para o Omie é da integração, ainda não implementada.
 - **Status:** a oportunidade tem `status_note` (situação atual, texto livre). Sem status, sem ação pendente ou com previsão vencida, a tela mostra o sinal de atenção.
 
-- **Grupo:** `?group=1` usa `readableTenantIds('crm.consultar_consolidado')` da sessão. A linha de outra empresa vem com `tenant_id` e `own=false`, sem histórico. Toda escrita continua no tenant ativo; registro de outra empresa responde 404.
+- **Sem grupo:** não há consulta consolidada; `?group=1`, `own` e `GET /api/crm/scope` deixaram de existir. A empresa (Roboflex, Zontec) é cadastro do módulo Administração e o CRM ainda não carrega `company_id`; o pedido segue para o Omie da empresa padrão enquanto isso.
 
 ## Revisão da rotina comercial (pacote CRM, novembro de 2026)
 
@@ -96,7 +95,7 @@ Revisado no mockup em novembro de 2026 e ainda não levado ao `thalamus2-comerci
 
 As telas de `thalamus2-comercial-web` são cópias das de `src/views/crm` e da gaveta `src/components/records/ProposalRecord.vue`, com as mesmas rotas (`/crm`, `/crm/oportunidades`, `/crm/funil`, `/crm/agenda`, `/crm/oportunidade/:id`) e o mesmo `meta`. Hoje o oficial ainda tem a lista de propostas em `/crm/propostas` e no menu. No mockup ela saiu: as propostas ficam na ficha da oportunidade, as tarefas de aprovar desconto e cobrar retorno abrem a proposta pelo registro e `/crm/propostas` redireciona para `/crm/oportunidades`. A lista sai do oficial quando a evolução do CRM for copiada. Só a origem dos dados muda, por um adaptador (`web/src/stores/comercial.ts`) com os nomes da store do mockup.
 
-- **Painel:** igual. A meta grava na empresa ativa; o seletor de grupo só aparece com `crm.consultar_consolidado` e a soma é leitura.
+- **Painel:** igual. A meta grava no tenant; não há seletor de grupo.
 - **Oportunidades:** igual, sem o CAC no cartão de prévia.
 - **Nova oportunidade:** conversa com um assistente (`OpportunityChatDock`, estado em `stores/opportunityChat.ts`), minimizável e fixa no canto inferior direito, que substituiu o formulário. O assistente acha o cliente no cadastro, herda vertical e contato, deduz o restante do relato, cria a oportunidade (empresa ativa, vendedor logado, fria, primeira fase da trilha) e entrega o botão **Ver oportunidade**, que abre a ficha e minimiza a conversa para pedir ajustes. No mockup nada disso é real: as respostas são de exemplo, o áudio é um cronômetro e nenhuma oportunidade é criada. Contrato a definir para o oficial: endpoint do assistente (relato em texto ou transcrição, cliente por telefone ou nome, devolve a oportunidade criada e o que ficou em dúvida), idempotente por chave da conversa, com auditoria do que foi deduzido e do que foi confirmado.
 - **Entrada pelo WhatsApp Web:** extensão do Chrome (`extensao-whatsapp/`) que acrescenta a opção **Criar oportunidade** ao menu de cada mensagem e abre o chat com o contexto da mensagem escolhida até a última da conversa, por `postMessage` (protocolo em `src/domain/whatsappContext.ts`). O cliente é achado pelo telefone do contato (8 últimos dígitos; telefone repetido em dois clientes não é escolhido). No mockup a conversa é um exemplo fixo. Para o oficial: ler a conversa real depende de ler a página do WhatsApp Web, sem API pública e sujeita aos termos do WhatsApp; a alternativa estável é a API do WhatsApp Business. Falta escolher quais mensagens enviar (LGPD) e autenticar a extensão.

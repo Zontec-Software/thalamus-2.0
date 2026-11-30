@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { today } from '../domain/engine'
 import { createUser } from '../domain/enterprise'
+import { provisionTenant } from '../domain/platform'
 import {
-  addProjectParticipation, canSeePersonBlock, companyAccessOf, createJob, createJobLevel, createPosition, directManager, directoryCard, grantCompanyAccess, maskPhone, missingProfile, moveJobLevel, occupantsAt, openLinkedEmployment, personView, placeSector, removeJobLevel, removePosition, renameJobLevel, resetPin, setCompanyProfile, setPersonPhoto, setSectorLeadership, suggestIdentity, updateEmployment, updateJob, updatePerson, updatePosition,
+  canSeePersonBlock, createJob, createJobLevel, createPosition, directManager, maskPhone, missingProfile, moveJobLevel, occupantsAt, personView, placeSector, removeJobLevel, removePosition, renameJobLevel, resetPin, setCompanyProfile, setPersonPhoto, setSectorLeadership, updateEmployment, updateJob, updatePerson, updatePosition,
 } from '../domain/organization'
 import {
   BRIEFING_VERSION, changeAssignment, closeOffboarding, createJobOpening, hireCandidate, prepareBriefing, recordReview, registerCandidate, revokeAccess, reviewsShareScale, setApplicationStage, setChecklistItem, startOffboarding,
@@ -162,42 +163,15 @@ describe('pessoas', () => {
     expect(state.employments.find(entry => entry.personId === 'p-u17' && entry.tenantId === TENANT)!.status).toBe('Encerrado')
   })
 
-  it('separa empresa, acesso e dado sensível nos três cenários do grupo', () => {
+  it('protege o dado sensível: CPF validado, ficha por perfil e acesso que não cria cadastro', () => {
     const state = createSeedState()
-    const sul = 'tenant-roboflex-sul'
-    const participation = state.projectParticipations.find(entry => entry.id === 'PRT-HELENA')!
-    expect(participation.displayName).toBe('Helena Duarte')
-    expect(participation.sourceTenantId).toBe(sul)
-    expect(state.persons.some(entry => entry.tenantId === TENANT && entry.fullName === 'Helena Duarte')).toBe(false)
-    expect(JSON.stringify(participation)).not.toMatch(/cpf|salary|banks|address/i)
-    const diego = state.identityLinks.find(entry => entry.id === 'IDN-DIEGO')!
-    expect(diego.status).toBe('Confirmado')
     expect(state.persons.find(entry => entry.id === 'p-u11')!.cpf).toBe('529.982.247-25')
     expect(() => updatePerson(state, 'p-u11', { cpf: '111.111.111-11' }, 'Marina')).toThrow(/CPF inválido/)
     expect(() => updatePerson(state, 'p-u11', { cpf: '123' }, 'Marina')).toThrow(/11 dígitos/)
     expect(updatePerson(state, 'p-u11', { cpf: '' }, 'Marina').cpf).toBeUndefined()
-    expect(state.persons.find(entry => entry.id === 'p-z-diego')!.tenantId).toBe(sul)
-    const suggestion = suggestIdentity(state, 'p-u12', 'Marina')
-    expect(suggestion?.status).toBe('Sugerido')
-    expect(state.persons.filter(entry => entry.fullName === 'Camila Nunes').length).toBeGreaterThan(1)
-    const beforePersons = state.persons.length
-    const beforePositions = state.positions.length
-    grantCompanyAccess(state, 'u14', sul, 'profile-zontec-admin', 'Marina')
-    expect(state.persons.length).toBe(beforePersons)
-    expect(state.positions.length).toBe(beforePositions)
-    expect(state.employments.some(entry => entry.tenantId === sul && entry.personId === 'p-u14')).toBe(false)
-    const opened = openLinkedEmployment(state, 'p-u6', sul, { sector: 'Engenharia Zontec', contractType: 'CLT', startedOn: '2026-10-27', profileId: 'profile-zontec-eng', shift: 'Manhã' }, 'Marina')
-    expect(opened.link.status).toBe('Confirmado')
-    expect(opened.user.role).toBe('Engenharia')
-    expect(state.userProfileAssignments.some(entry => entry.userId === opened.user.id && entry.profileId === 'profile-zontec-eng')).toBe(true)
-    expect(opened.person.cpf).toBeUndefined()
-    expect(opened.person.banks).toEqual([])
-    expect(() => openLinkedEmployment(state, 'p-u11', sul, { sector: 'Engenharia Zontec', positionId: 'pos-z-eng', contractType: 'CLT', startedOn: '2026-10-27', profileId: 'profile-zontec-eng', shift: 'Manhã' }, 'Marina')).toThrow(/vagas/i)
     const profiles = state.userProfileAssignments.length
     changeAssignment(state, TENANT, 'u6', { sector: 'Qualidade', positionId: 'pos-op', validFrom: '2099-01-01' }, 'Marina')
     expect(state.userProfileAssignments.length).toBe(profiles)
-    const card = directoryCard(state, state.persons.find(entry => entry.id === 'p-u11')!)
-    expect(JSON.stringify(card)).not.toContain('111.222')
     const joao = state.persons.find(entry => entry.id === 'p-u6')!
     expect(canSeePersonBlock(personView('Operador', 'u16', joao, 'u6'), 'banco')).toBe(false)
     expect(canSeePersonBlock(personView('Gestor', 'u1', joao, 'u6'), 'banco')).toBe(true)
@@ -206,20 +180,14 @@ describe('pessoas', () => {
     const reset = resetPin(state, 'u6', 'Marina')
     expect(reset).toEqual({ userId: 'u6', reset: true })
     expect(state.users.find(entry => entry.id === 'u6')!.pin).not.toBe(pin)
-    expect(state.projectParticipations.some(entry => entry.personId === 'p-u18' && entry.projectId === 'PRJ-26-014')).toBe(true)
-    expect(() => addProjectParticipation(state, TENANT, 'PRJ-26-014', 'p-u18', 'De novo', 'Marina')).toThrow(/já participa/i)
   })
-
-  it('guarda a foto na pessoa e não copia para o outro vínculo', () => {
+  it('guarda a foto na pessoa e aceita só imagem pequena', () => {
     const state = createSeedState()
     const photo = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"/>'
     setPersonPhoto(state, 'p-u6', photo, 'Marina')
     expect(state.persons.find(entry => entry.id === 'p-u6')!.photo).toBe(photo)
-    expect(directoryCard(state, state.persons.find(entry => entry.id === 'p-u6')!).photo).toBe(photo)
     expect(() => setPersonPhoto(state, 'p-u6', 'https://exemplo.test/foto.jpg', 'Marina')).toThrow(/imagem/)
     expect(() => setPersonPhoto(state, 'p-u6', `data:image/png;base64,${'A'.repeat(700_000)}`, 'Marina')).toThrow(/KB/)
-    const opened = openLinkedEmployment(state, 'p-u6', 'tenant-roboflex-sul', { sector: 'Engenharia Zontec', contractType: 'CLT', startedOn: '2026-10-27', profileId: 'profile-zontec-eng', shift: 'Manhã' }, 'Marina')
-    expect(opened.person.photo).toBeUndefined()
     setPersonPhoto(state, 'p-u6', undefined, 'Marina')
     expect(state.persons.find(entry => entry.id === 'p-u6')!.photo).toBeUndefined()
   })
@@ -232,29 +200,28 @@ describe('pessoas', () => {
     expect(state.sectors.find(entry => entry.id === 'sec-fin')!.parentId).toBe('sec-com')
   })
 
-  it('concede perfil em outra empresa do grupo sem criar usuário nem vínculo', () => {
+  it('concede e tira perfil do próprio tenant sem criar usuário nem vínculo', () => {
     const state = createSeedState()
-    const lucas = companyAccessOf(state, 'u16', 'tenant-roboflex-sul')
-    expect(lucas.employed).toBe(false)
-    expect(lucas.profileNames).toContain('Admin')
-    expect(companyAccessOf(state, 'u16', TENANT).employed).toBe(true)
     const joao = state.users.find(entry => entry.name.startsWith('João'))!
     const persons = state.persons.length
     const users = state.users.length
-    expect(() => setCompanyProfile(state, TENANT, joao.id, 'profile-zontec-eng', true, 'Lucas', false)).toThrow(/grupo/)
-    setCompanyProfile(state, TENANT, joao.id, 'profile-zontec-eng', true, 'Lucas', true)
-    const access = companyAccessOf(state, joao.id, 'tenant-roboflex-sul')
-    expect(access.employed).toBe(false)
-    expect(access.profileNames).toEqual(['Engenharia'])
+    const employments = state.employments.length
+    const free = state.accessProfiles.find(entry => entry.tenantId === TENANT && !state.userProfileAssignments.some(link => link.userId === joao.id && link.profileId === entry.id))!
+    setCompanyProfile(state, TENANT, joao.id, free.id, true, 'Lucas')
+    expect(state.userProfileAssignments.some(entry => entry.userId === joao.id && entry.profileId === free.id)).toBe(true)
     expect(state.persons).toHaveLength(persons)
     expect(state.users).toHaveLength(users)
-    expect(state.users.filter(entry => entry.personId === joao.personId)).toHaveLength(1)
-    const lucasBefore = state.userProfileAssignments.filter(entry => entry.userId === 'u16' && entry.tenantId === TENANT).map(entry => entry.id)
-    setCompanyProfile(state, TENANT, joao.id, 'profile-zontec-eng', false, 'Lucas', true)
-    expect(companyAccessOf(state, joao.id, 'tenant-roboflex-sul').profileNames).toHaveLength(0)
-    expect(state.userProfileAssignments.filter(entry => entry.userId === 'u16' && entry.tenantId === TENANT).map(entry => entry.id)).toEqual(lucasBefore)
+    expect(state.employments).toHaveLength(employments)
+    setCompanyProfile(state, TENANT, joao.id, free.id, false, 'Lucas')
+    expect(state.userProfileAssignments.some(entry => entry.userId === joao.id && entry.profileId === free.id)).toBe(false)
   })
 
+  it('não atribui perfil de outro tenant', () => {
+    const state = createSeedState()
+    const other = provisionTenant(state, { legalName: 'Outra Ltda', tradeName: 'Outra', document: '22.222.222/0001-22', city: 'Campinas', adminName: 'Ana', adminEmail: 'ana@outra.example' })
+    const joao = state.users.find(entry => entry.name.startsWith('João'))!
+    expect(() => setCompanyProfile(state, TENANT, joao.id, other.profileId, true, 'Lucas')).toThrow(/outro tenant/)
+  })
   it('acha o gestor direto pela posição superior e, sem ela, pelo líder do setor', () => {
     const state = createSeedState()
     const leader = state.users.find(entry => entry.positionId === 'pos-lider')!

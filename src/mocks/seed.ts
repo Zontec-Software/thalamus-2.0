@@ -4,7 +4,7 @@ import {
   startOperation, updateNonConformity, type ErpState,
 } from '../domain/engine'
 import { defaultCatalog, ensureClassPath, seedPath, withCheckDigit } from '../domain/catalog'
-import { FUNCTIONALITIES, moduleFeature, profileCode, seededProfiles } from '../domain/access'
+import { FUNCTIONALITIES, profileCode, seededProfiles } from '../domain/access'
 import { seedCrmRoutine } from './seedCrm'
 import type { BusinessPartner, Item, PartnerRoleName, RegistryEntry, RegistryKind, RouteStep, SalesOrder } from '../types/domain'
 
@@ -186,8 +186,6 @@ function baseState(): ErpState {
     workspaceConnections: [],
     directoryAccounts: [],
     employments: [],
-    identityLinks: [],
-    projectParticipations: [],
     users: [
       { id: 'u-master', name: 'Mestre da plataforma', role: 'Admin', sector: 'Plataforma', shift: 'Administrativo', pin: '9000', email: 'plataforma@thalamus.local', active: true, platformMaster: true },
       { id: 'u16', name: 'Lucas Lima', role: 'Admin', sector: 'Diretoria industrial', shift: 'Administrativo', pin: '0000', email: 'lucas.lima@roboflex.com.br', positionId: 'pos-dir', active: true },
@@ -208,7 +206,6 @@ function baseState(): ErpState {
       { id: 'u10', name: 'Rafael Souza', role: 'Expedição', sector: 'Logística', shift: 'Manhã', pin: '7777' },
       { id: 'u11', name: 'Diego Martins', role: 'Manutenção', sector: 'Manutenção', shift: 'Manhã', pin: '8888', email: 'diego.martins@roboflex.com.br', positionId: 'pos-manut' },
       { id: 'u17', name: 'Sérgio Prado', role: 'Operador', sector: 'Injeção', shift: 'Tarde', pin: '1717', email: 'sergio.prado@roboflex.com.br', positionId: 'pos-op', active: true },
-      { id: 'u18', name: 'Helena Duarte', role: 'Engenharia', sector: 'Engenharia Zontec', shift: 'Administrativo', pin: '1818', email: 'helena.duarte@zontec.com.br', positionId: 'pos-z-eng', active: true, homeTenantId: 'tenant-roboflex-sul' },
     ],
     sectors: [
       { id: 'sec-dir', tenantId: 'tenant-roboflex', name: 'Diretoria industrial', managerPositionId: 'pos-dir', managerId: 'u16' },
@@ -218,23 +215,17 @@ function baseState(): ErpState {
       { id: 'sec-pro', tenantId: 'tenant-roboflex', name: 'Operações', managerPositionId: 'pos-lider', managerId: 'u5', parentId: 'sec-dir' },
       { id: 'sec-ser', tenantId: 'tenant-roboflex', name: 'Serviços', managerPositionId: 'pos-manut', managerId: 'u11', parentId: 'sec-dir' },
       { id: 'sec-fin', tenantId: 'tenant-roboflex', name: 'Financeiro', managerPositionId: 'pos-fin', managerId: 'u14', parentId: 'sec-dir' },
-      { id: 'sec-z-dir', tenantId: 'tenant-roboflex-sul', name: 'Diretoria Zontec' },
-      { id: 'sec-z-eng', tenantId: 'tenant-roboflex-sul', name: 'Engenharia Zontec', managerPositionId: 'pos-z-eng', managerId: 'u18', parentId: 'sec-z-dir' },
     ],
     shifts: [
       { id: 'sh-man', tenantId: 'tenant-roboflex', name: 'Manhã' },
       { id: 'sh-tar', tenantId: 'tenant-roboflex', name: 'Tarde' },
       { id: 'sh-adm', tenantId: 'tenant-roboflex', name: 'Administrativo' },
-      { id: 'sh-z-man', tenantId: 'tenant-roboflex-sul', name: 'Manhã' },
-      { id: 'sh-z-tar', tenantId: 'tenant-roboflex-sul', name: 'Tarde' },
-      { id: 'sh-z-adm', tenantId: 'tenant-roboflex-sul', name: 'Administrativo' },
     ],
     jobLevels: [
       { id: 'lvl-dir', tenantId: 'tenant-roboflex', name: 'Diretoria', rank: 1 },
       { id: 'lvl-lid', tenantId: 'tenant-roboflex', name: 'Liderança', rank: 2 },
       { id: 'lvl-ple', tenantId: 'tenant-roboflex', name: 'Pleno', rank: 3 },
       { id: 'lvl-ope', tenantId: 'tenant-roboflex', name: 'Operacional', rank: 4 },
-      { id: 'lvl-z-ple', tenantId: 'tenant-roboflex-sul', name: 'Pleno', rank: 1 },
     ],
     jobs: [
       { id: 'job-com', tenantId: 'tenant-roboflex', name: 'Executiva comercial', level: 'Pleno', cbo: '2532-25', mission: 'CRM, propostas e carteira de clientes', requirements: ['Proposta comercial'], status: 'Ativo' },
@@ -246,7 +237,6 @@ function baseState(): ErpState {
       { id: 'job-compras', tenantId: 'tenant-roboflex', name: 'Comprador', level: 'Pleno', cbo: '3542-05', mission: 'Cotações e pedidos de compra', requirements: ['Cotação'], status: 'Ativo' },
       { id: 'job-lider', tenantId: 'tenant-roboflex', name: 'Líder de produção', level: 'Liderança', cbo: '7601-05', mission: 'Conduzir a operação do turno', requirements: ['Liderança de célula'], status: 'Ativo' },
       { id: 'job-manut', tenantId: 'tenant-roboflex', name: 'Técnico de manutenção', level: 'Pleno', cbo: '9113-05', mission: 'Disponibilidade das máquinas', requirements: ['Manutenção industrial'], status: 'Ativo' },
-      { id: 'job-z-eng', tenantId: 'tenant-roboflex-sul', name: 'Engenheiro de produto', level: 'Pleno', cbo: '2144-05', mission: 'Apoio de engenharia da Zontec', requirements: ['Processo de injeção'], salary: 4100, status: 'Ativo' },
     ],
     positions: [
       { id: 'pos-com', tenantId: 'tenant-roboflex', name: 'Executiva comercial', sectorId: 'sec-com', jobId: 'job-com', description: 'CRM, propostas e carteira de clientes', headcount: 1, status: 'Ativo' },
@@ -258,7 +248,6 @@ function baseState(): ErpState {
       { id: 'pos-dir', tenantId: 'tenant-roboflex', name: 'Diretor industrial', sectorId: 'sec-dir', jobId: 'job-dir', description: 'Responder pela operação e pelas áreas de apoio', headcount: 1, status: 'Ativo' },
       { id: 'pos-lider', tenantId: 'tenant-roboflex', name: 'Líder de produção', sectorId: 'sec-pro', jobId: 'job-lider', description: 'Conduzir a operação do turno', headcount: 1, status: 'Ativo' },
       { id: 'pos-manut', tenantId: 'tenant-roboflex', name: 'Técnico de manutenção', sectorId: 'sec-ser', jobId: 'job-manut', description: 'Disponibilidade das máquinas', headcount: 1, status: 'Ativo' },
-      { id: 'pos-z-eng', tenantId: 'tenant-roboflex-sul', name: 'Engenheiro de produto', sectorId: 'sec-z-eng', jobId: 'job-z-eng', description: 'Apoio de engenharia da Zontec', headcount: 2, status: 'Ativo' },
     ],
     supplierHomologations: [],
     partners: [
@@ -314,15 +303,12 @@ function baseState(): ErpState {
       { id: 'OPP-26045', tenantId: 'tenant-roboflex', partnerId: 'c1', title: 'Novo case para coletor portuário', ownerId: 'u12', stage: 'Qualificação', temperature: 'Quente', value: 180000, mrr: 12000, probability: 20, statusNote: 'Cliente pediu vedação nova. PAP com a engenharia.', nextAction: 'Acompanhar a mudança de engenharia', expectedClose: '2026-11-30', source: 'Outro', contact: 'Marcelo Dias', segment: 'Mineração', dealType: 'Venda', quantity: 200, createdAt: '2026-10-08T09:00:00.000Z', notes: 'Produto ainda não existe. A engenharia abre a estrutura depois do PAP.', activities: [] },
       { id: 'OPP-26040', tenantId: 'tenant-roboflex', partnerId: 'c2', title: 'Padronização frota 2027', ownerId: 'u12', stage: 'Ganho', temperature: 'Quente', value: 49600, mrr: 3100, probability: 100, nextAction: 'Acompanhar primeiro lote', expectedClose: '2026-10-10', wonAt: '2026-10-10', source: 'Cliente existente', contact: 'Bianca Alves', segment: 'Logística', dealType: 'Venda', itemIds: ['pa-a11-ext'], quantity: 80, createdAt: '2026-09-10T09:00:00.000Z', activities: [] },
       { id: 'OPP-26039', tenantId: 'tenant-roboflex', partnerId: 'c5', title: 'Cases da safra anterior', ownerId: 'u12', stage: 'Perdido', temperature: 'Frio', value: 22000, mrr: 0, probability: 0, lossReason: 'Preço', nextAction: '—', expectedClose: '2026-09-30', source: 'Indicação', contact: 'Fábio Luz', segment: 'Logística', dealType: 'Venda', createdAt: '2026-08-12T09:00:00.000Z', activities: [] },
-      { id: 'OPP-26046', tenantId: 'tenant-roboflex-sul', partnerId: 'c2', title: 'Zontec · mesas para a linha leve', ownerId: 'u18', stage: 'Qualificação', temperature: 'Morno', value: 36000, mrr: 2400, probability: 20, nextAction: 'Visita na planta', expectedClose: '2026-11-20', source: 'Prospecção', contact: 'Helena Duarte', segment: 'Indústria', dealType: 'Venda', itemIds: ['pa-lite-ipad'], quantity: 30, createdAt: '2026-10-18T14:00:00.000Z', activities: [] },
       { id: 'OPP-26047', tenantId: 'tenant-roboflex', partnerId: 'c7', title: 'Tablets na produção · cases e bases', ownerId: 'u12', stage: 'Proposta', temperature: 'Quente', value: 4704, mrr: 392, probability: 55, statusNote: 'Achou a Roboflex pelo site. Proposta com 18% de desconto aguarda aprovação do gestor.', nextAction: 'Confirmar compatibilidade com o SM-X133 e o ambiente com óleo', expectedClose: '2026-11-28', source: 'Site', contact: 'Renata Moura', email: 'renata.moura@metalurgicahorizonte.com.br', segment: 'Indústria', dealType: 'Venda', itemIds: ['cst040435', 'bse040021'], quantity: 24, createdAt: '2026-10-21T10:00:00.000Z', notes: '12 cases Impact parafusadas para Tab A11 SM-X133 e 12 bases adesivas tamanho C, sujeitas à confirmação técnica de compatibilidade com os tablets e o ambiente.', activities: [{ id: 'act-mh-1', at: '2026-11-12T10:00:00.000Z', type: 'Tarefa', text: 'Validar compatibilidade técnica', details: 'Engenharia confirma o encaixe do SM-X133 e a fixação da base adesiva em chapa pintada.', done: false }] },
       { id: 'OPP-26048', tenantId: 'tenant-roboflex', partnerId: 'c7', title: 'Case personalizada para o MH-IND-10', ownerId: 'u12', stage: 'Levantamento', temperature: 'Morno', value: 48000, mrr: 0, probability: 35, statusNote: 'Produto inexistente. P&D avalia a viabilidade no PRJ-26-021.', nextAction: 'Aguardar parecer de viabilidade do P&D', expectedClose: '2027-02-15', source: 'Site', contact: 'Renata Moura', segment: 'Indústria', dealType: 'Venda', itemIds: ['mh-pd-001'], quantity: 40, createdAt: '2026-10-21T10:30:00.000Z', notes: 'Tablet industrial próprio do cliente, fora do catálogo. Depende de análise e possível desenvolvimento.', activities: [] },
       { id: 'OPP-26049', tenantId: 'tenant-roboflex', partnerId: 'c7', title: 'Locação de unidade de demonstração', ownerId: 'u12', stage: 'Qualificação', temperature: 'Morno', value: 900, mrr: 450, probability: 20, statusNote: 'Quer testar uma unidade antes da compra. Depende de disponibilidade e condições.', nextAction: 'Aprovar o contrato LC-1', expectedClose: '2026-11-18', source: 'Site', contact: 'Renata Moura', segment: 'Indústria', dealType: 'Locação', createdAt: '2026-10-21T11:00:00.000Z', activities: [] },
     ],
     salesGoals: [
       { tenantId: 'tenant-roboflex', year: 2026, amount: 40000000 },
-      { tenantId: 'tenant-roboflex-sul', year: 2026, amount: 8000000 },
-      { tenantId: 'tenant-locacoes', year: 2026, amount: 2400000 },
     ],
     sellerLinks: [], effortRules: [], effortRecords: [], saleInvoices: [], channelCases: [],
     proposals: [
@@ -359,9 +345,6 @@ function baseState(): ErpState {
       { id: 'BC-IMPOSTOS', tenantId: 'tenant-roboflex', code: '02.01', name: 'Impostos e Taxas', group: '02. Deduções da Receita', status: 'Ativa', audit: [] },
       { id: 'BC-DEVOL', tenantId: 'tenant-roboflex', code: '02.02', name: 'Devoluções e Reembolsos', group: '02. Deduções da Receita', status: 'Ativa', audit: [] },
       { id: 'BC-CAPEX', tenantId: 'tenant-roboflex', code: '09.01', name: 'Máquinas e Moldes', group: '09. Investimentos (CAPEX)', status: 'Ativa', isCapex: true, responsibleUserId: 'u13', executorSectorId: 'sec-pro', audit: [] },
-      // Empresa-irmã (tenant-roboflex-sul), árvore mínima só para o planejamento de grupo ter o que combinar.
-      { id: 'BC-ROB-SUL', tenantId: 'tenant-roboflex-sul', code: '01.01', name: 'Receita Bruta de Vendas', group: '01. Receita Operacional Bruta', status: 'Ativa', nature: 'Receita', audit: [] },
-      { id: 'BC-CMV-SUL', tenantId: 'tenant-roboflex-sul', code: '03.01', name: 'Custo Mercadoria Vendida', group: '03. Custos', status: 'Ativa', audit: [] },
     ],
     budgets: [
       { id: 'ORC-ROB-10', tenantId: 'tenant-roboflex', categoryId: 'BC-ROB', period: '2026', amount: 48000000, alertThreshold: 80, blockOnOverrun: false, audit: [] },
@@ -376,8 +359,6 @@ function baseState(): ErpState {
       { id: 'ORC-GAR-10', tenantId: 'tenant-roboflex', categoryId: 'BC-GARANTIA', period: '2026', amount: 264000, alertThreshold: 80, blockOnOverrun: false, audit: [], sectorAllocations: [{ sectorId: 'sec-ser', amount: 264000 }] },
       { id: 'ORC-PERDAS-10', tenantId: 'tenant-roboflex', categoryId: 'BC-PERDAS', period: '2026', amount: 144000, alertThreshold: 75, blockOnOverrun: true, audit: [] },
       { id: 'ORC-CAPEX-10', tenantId: 'tenant-roboflex', categoryId: 'BC-CAPEX', period: '2026', amount: 600000, alertThreshold: 80, blockOnOverrun: false, audit: [], sectorAllocations: [{ sectorId: 'sec-pro', amount: 420000 }, { sectorId: 'sec-eng', amount: 180000 }] },
-      { id: 'ORC-ROB-SUL-10', tenantId: 'tenant-roboflex-sul', categoryId: 'BC-ROB-SUL', period: '2026', amount: 18000000, alertThreshold: 80, blockOnOverrun: false, audit: [] },
-      { id: 'ORC-CMV-SUL-10', tenantId: 'tenant-roboflex-sul', categoryId: 'BC-CMV-SUL', period: '2026', amount: 820000, alertThreshold: 80, blockOnOverrun: true, audit: [] },
     ],
     budgetEntries: [
       { id: 'BL-1', tenantId: 'tenant-roboflex', kind: 'Previsão', categoryId: 'BC-CMV-1', period: '2026-10', amount: 22000, openAmount: 22000, status: 'Ativo', sourceModule: 'Compras', sourceType: 'Pedido de compra', sourceId: 'PC-7310', description: 'TPU antichoque 85A', sectorId: 'sec-sup', createdAt: '2026-10-08T10:00:00.000Z', events: [] },
@@ -404,8 +385,6 @@ function baseState(): ErpState {
       { id: 'BL-18', tenantId: 'tenant-roboflex', kind: 'Realizado pago', categoryId: 'BC-OPER', period: '2025', amount: 120000, openAmount: 0, status: 'Liquidado', sourceModule: 'Omie', sourceType: 'Pagamento', sourceId: 'OPER-2025-400', description: 'Custo operacional de 2025 em Operações', sectorId: 'sec-pro', createdAt: '2025-12-31T18:00:00.000Z', events: [] },
       { id: 'BL-19', tenantId: 'tenant-roboflex', kind: 'Realizado pago', categoryId: 'BC-OPER', period: '2025', amount: 50000, openAmount: 0, status: 'Liquidado', sourceModule: 'Omie', sourceType: 'Pagamento', sourceId: 'OPER-2025-310', description: 'Custo operacional de 2025 em Engenharia', sectorId: 'sec-eng', createdAt: '2025-12-31T18:00:00.000Z', events: [] },
       { id: 'BL-20', tenantId: 'tenant-roboflex', kind: 'Realizado pago', categoryId: 'BC-OPER', period: '2025', amount: 30000, openAmount: 0, status: 'Liquidado', sourceModule: 'Omie', sourceType: 'Pagamento', sourceId: 'OPER-2025-320', description: 'Custo operacional de 2025 em Suprimentos', sectorId: 'sec-sup', createdAt: '2025-12-31T18:00:00.000Z', events: [] },
-      { id: 'BL-16', tenantId: 'tenant-roboflex-sul', kind: 'Realizado recebido', categoryId: 'BC-ROB-SUL', period: '2025', amount: 16200000, openAmount: 0, status: 'Liquidado', sourceModule: 'Omie', sourceType: 'Recebimento', sourceId: 'FAT-2025-SUL', externalId: 'PG-ROB-SUL-2025', description: 'Faturamento consolidado de 2025 da Zontec · base do planejamento 2026', createdAt: '2025-12-31T18:00:00.000Z', events: [] },
-      { id: 'BL-17', tenantId: 'tenant-roboflex-sul', kind: 'Realizado pago', categoryId: 'BC-CMV-SUL', period: '2025', amount: 740000, openAmount: 0, status: 'Liquidado', sourceModule: 'Omie', sourceType: 'Pagamento', sourceId: 'CMV-2025-SUL', externalId: 'PG-CMV-SUL-2025', description: 'Custo de mercadoria vendida de 2025 da Zontec · base do planejamento 2026', createdAt: '2025-12-31T18:00:00.000Z', events: [] },
     ],
     budgetExceptions: [
       { id: 'BX-1', tenantId: 'tenant-roboflex', kind: 'Sem categoria', status: 'Pendente', sourceModule: 'Omie', sourceId: 'PG-SEM-CAT', description: 'NF 8891 sem categoria', amount: 3250, categoryIds: [], period: '2026-10', createdAt: '2026-10-16T10:00:00.000Z' },
@@ -458,16 +437,17 @@ function baseState(): ErpState {
     ],
     functionalities: FUNCTIONALITIES,
     tenants: [
-      { id: 'tenant-roboflex', legalName: 'Roboflex', tradeName: 'Roboflex', document: '00.000.000/0001-91', city: 'Minas Gerais', status: 'Ativa', groupId: 'group-roboflex' },
-      // Empresa-irmã só para demonstrar o planejamento de grupo em Orçamentos (meta combinada, gravação por empresa). Sem usuários/perfis próprios ainda: não é navegável como empresa completa.
-      { id: 'tenant-roboflex-sul', legalName: 'Zontec Indústria Ltda', tradeName: 'Zontec', document: '00.000.000/0002-72', city: 'Caxias do Sul, RS', status: 'Ativa', groupId: 'group-roboflex' },
-      { id: 'tenant-locacoes', legalName: 'Roboflex Locações Ltda', tradeName: 'Locações', document: '00.000.000/0003-53', city: 'Minas Gerais', status: 'Ativa', groupId: 'group-roboflex' },
+      { id: 'tenant-roboflex', legalName: 'Roboflex', tradeName: 'Roboflex', document: '00.000.000/0001-91', city: 'Minas Gerais', status: 'Ativa' },
     ],
-    economicGroups: [{ id: 'group-roboflex', name: 'Grupo Roboflex', description: 'Roboflex, Zontec e Locações. O planejamento é combinado; cada empresa grava o próprio dado.' }],
+    // Um tenant só. As empresas do grupo são cadastro interno: usuários, parceiros, produtos e pessoas são comuns.
+    companies: [
+      { id: 'EMP-1', tenantId: 'tenant-roboflex', legalName: 'Roboflex Indústria Ltda', tradeName: 'Roboflex', document: '00.000.000/0001-91', city: 'Minas Gerais', state: 'MG', status: 'Ativa', isDefault: true },
+      { id: 'EMP-2', tenantId: 'tenant-roboflex', legalName: 'Zontec Indústria Ltda', tradeName: 'Zontec', document: '00.000.000/0002-72', city: 'Caxias do Sul', state: 'RS', status: 'Ativa', isDefault: false },
+      { id: 'EMP-3', tenantId: 'tenant-roboflex', legalName: 'Roboflex Locações Ltda', tradeName: 'Locações', document: '00.000.000/0003-53', city: 'Minas Gerais', state: 'MG', status: 'Ativa', isDefault: false },
+    ],
     omieConnections: [
-      { tenantId: 'tenant-roboflex', appKey: 'demo-roboflex', secretDefined: true, status: 'Simulada', accountLabel: 'Conta de demonstração' },
-      { tenantId: 'tenant-roboflex-sul', appKey: '', secretDefined: false, status: 'Não configurada', accountLabel: '' },
-      { tenantId: 'tenant-locacoes', appKey: '', secretDefined: false, status: 'Não configurada', accountLabel: '' },
+      { id: 'OMIE-1', tenantId: 'tenant-roboflex', companyId: 'EMP-1', appKey: 'demo-roboflex', secretDefined: true, status: 'Simulada', accountLabel: 'Conta de demonstração Roboflex' },
+      { id: 'OMIE-2', tenantId: 'tenant-roboflex', companyId: 'EMP-2', appKey: 'demo-zontec', secretDefined: true, status: 'Simulada', accountLabel: 'Conta de demonstração Zontec' },
     ],
     accessProfiles: seededProfiles(),
     userProfileAssignments: [],
@@ -629,31 +609,8 @@ function seedPeople(state: ErpState) {
   }
   state.workspaceConnections = [
     { tenantId: 'tenant-roboflex', provider: 'Google', domain: 'roboflex.com.br', secretDefined: true, status: 'Simulada' },
-    { tenantId: 'tenant-roboflex-sul', provider: 'Google', domain: 'zontec.com.br', secretDefined: true, status: 'Simulada' },
   ]
-  const diegoSul = 'p-z-diego'
-  state.persons.push({
-    id: diegoSul, tenantId: 'tenant-roboflex-sul', fullName: 'Diego Martins', corporateEmail: 'diego.martins@zontec.com.br',
-    cpf: '529.982.247-25', education: [], family: [], emergencies: [], banks: [],
-  })
-  state.employments.push({ id: 'emp-z-diego', tenantId: 'tenant-roboflex-sul', personId: diegoSul, contractType: 'CLT', startedOn: '2025-03-01', status: 'Ativo', workplace: 'Engenharia Zontec' })
-  state.users.push({
-    id: 'u19', name: 'Diego Martins', role: 'Manutenção', sector: 'Engenharia Zontec', shift: 'Administrativo', pin: '1919',
-    email: 'diego.martins@zontec.com.br', positionId: 'pos-z-eng', personId: diegoSul, homeTenantId: 'tenant-roboflex-sul', active: true,
-  })
-  state.assignments.push({ id: 'ASG-u19', userId: 'u19', sector: 'Engenharia Zontec', positionId: 'pos-z-eng', validFrom: '2025-03-01', actor: 'Demonstração' })
   state.counters.U = 19
-  state.identityLinks = [
-    { id: 'IDN-DIEGO', leftPersonId: 'p-u11', rightPersonId: diegoSul, status: 'Confirmado', basis: 'Confirmação humana', actor: 'Marina Souza', at: '2026-08-01T12:00:00.000Z' },
-    { id: 'IDN-CAMILA', leftPersonId: 'p-u12', rightPersonId: 'p-z-echo', status: 'Sugerido', basis: 'E-mail', at: '2026-10-01T12:00:00.000Z' },
-  ]
-  state.persons.push({
-    id: 'p-z-echo', tenantId: 'tenant-roboflex-sul', fullName: 'Camila Nunes', corporateEmail: 'camila@roboflex.com.br',
-    education: [], family: [], emergencies: [], banks: [],
-  })
-  state.projectParticipations = [
-    { id: 'PRT-HELENA', projectId: 'PRJ-26-014', hostTenantId: tenantId, personId: 'p-u18', sourceTenantId: 'tenant-roboflex-sul', displayName: 'Helena Duarte', jobTitle: 'Engenheiro de produto', contact: 'helena.duarte@zontec.com.br', role: 'Apoio de processo' },
-  ]
   for (const demand of state.demands) {
     const owner = state.users.find(entry => entry.id === demand.requester)
     if (owner?.personId) demand.requesterPersonId = owner.personId
@@ -677,27 +634,12 @@ function seedPeople(state: ErpState) {
 export function createSeedState(): ErpState {
   const s = baseState()
   seedPeople(s)
-  s.userProfileAssignments = s.users.filter(user => !user.platformMaster && user.homeTenantId !== 'tenant-roboflex-sul').map((user, index) => ({
+  s.userProfileAssignments = s.users.filter(user => !user.platformMaster).map((user, index) => ({
     id: `UP-${index + 1}`,
     userId: user.id,
     tenantId: user.homeTenantId ?? 'tenant-roboflex',
     profileId: `profile-${profileCode(user.role)}`,
   }))
-  s.accessProfiles.push(
-    {
-      id: 'profile-zontec-admin', tenantId: 'tenant-roboflex-sul', code: 'admin', name: 'Admin',
-      description: 'Acesso administrativo da Zontec, atribuído à mão.', system: true, functionalityIds: FUNCTIONALITIES.map(entry => entry.id), simulatedRole: 'Admin',
-    },
-    {
-      id: 'profile-zontec-eng', tenantId: 'tenant-roboflex-sul', code: 'engenharia', name: 'Engenharia',
-      description: 'Engenharia da Zontec.', system: false, functionalityIds: [moduleFeature('Produtos')], simulatedRole: 'Engenharia',
-    },
-  )
-  s.userProfileAssignments.push(
-    { id: 'UP-LUCAS-ZONTEC', userId: 'u16', tenantId: 'tenant-roboflex-sul', profileId: 'profile-zontec-admin' },
-    { id: 'UP-HELENA-ZONTEC', userId: 'u18', tenantId: 'tenant-roboflex-sul', profileId: 'profile-zontec-eng' },
-    { id: 'UP-DIEGO-ZONTEC', userId: 'u19', tenantId: 'tenant-roboflex-sul', profileId: 'profile-zontec-eng' },
-  )
   prepareCatalog(s)
   preparePartners(s)
   const at = (dayOffset: number, hour: number, minute = 0) => setClock(new Date(2026, 9, 15 + dayOffset, hour, minute))

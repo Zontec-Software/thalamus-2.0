@@ -1,7 +1,7 @@
 import { defaultEffortRules } from '../domain/crmEffort'
 import type { ErpState } from '../domain/engine'
 import { addDays, today } from '../domain/engine'
-import { FUNCTIONALITIES, moduleFeature, profileCode } from '../domain/access'
+import { profileCode } from '../domain/access'
 import type {
   ChannelCase, CrmActivity, EffortKind, EffortRecord, EffortReview, Opportunity, PartnerOwnership, SaleInvoice, SalesOrder,
 } from '../types/domain'
@@ -13,7 +13,6 @@ import type {
  */
 
 const ROBOFLEX = 'tenant-roboflex'
-const ZONTEC = 'tenant-roboflex-sul'
 
 const monthOf = (offset: number) => {
   const [year, month] = today().slice(0, 7).split('-').map(Number)
@@ -25,32 +24,26 @@ export function seedCrmRoutine(s: ErpState) {
   const ago = (days: number) => addDays(today(), -days)
 
   /* Equipe e acesso */
-  const seller = (id: string, name: string, role: 'Comercial' | 'Supervisão comercial', email: string, home?: string) =>
-    ({ id, name, role, sector: 'Comercial', shift: 'Administrativo' as const, pin: id.slice(1).repeat(2).slice(0, 4), email, positionId: 'pos-com', active: true, ...(home ? { homeTenantId: home } : {}) })
+  const seller = (id: string, name: string, role: 'Comercial' | 'Supervisão comercial', email: string) =>
+    ({ id, name, role, sector: 'Comercial', shift: 'Administrativo' as const, pin: id.slice(1).repeat(2).slice(0, 4), email, positionId: 'pos-com', active: true })
   s.users.push(
     seller('u20', 'Roberto Pires', 'Supervisão comercial', 'roberto.pires@roboflex.com.br'),
     seller('u21', 'Tiago Rocha', 'Comercial', 'tiago.rocha@roboflex.com.br'),
     seller('u22', 'Larissa Prado', 'Comercial', 'larissa.prado@roboflex.com.br'),
-    seller('u23', 'Mateus Barros', 'Comercial', 'mateus.barros@zontec.com.br', ZONTEC),
+    seller('u23', 'Mateus Barros', 'Comercial', 'mateus.barros@zontec.com.br'),
   )
-  for (const id of ['u20', 'u21', 'u22']) {
+  for (const id of ['u20', 'u21', 'u22', 'u23']) {
     const user = s.users.find(entry => entry.id === id)!
     s.userProfileAssignments.push({ id: `UP-${id.toUpperCase()}`, userId: id, tenantId: ROBOFLEX, profileId: `profile-${profileCode(user.role)}` })
   }
-  s.accessProfiles.push({
-    id: 'profile-zontec-comercial', tenantId: ZONTEC, code: 'comercial', name: 'Comercial',
-    description: 'Vendedor das soluções Zontec.', system: false, simulatedRole: 'Comercial',
-    functionalityIds: ['CRM', 'Parceiros', 'Vendas', 'Produtos'].map(moduleFeature).filter(id => FUNCTIONALITIES.some(entry => entry.id === id)),
-  })
-  s.userProfileAssignments.push({ id: 'UP-MATEUS-ZONTEC', userId: 'u23', tenantId: ZONTEC, profileId: 'profile-zontec-comercial' })
   const base = '2026-01-01'
   s.sellerLinks = [
     { id: 'VC-1', tenantId: ROBOFLEX, userId: 'u12', profile: 'carteira', team: true, since: base },
     { id: 'VC-2', tenantId: ROBOFLEX, userId: 'u21', profile: 'abertura', team: true, since: base },
     { id: 'VC-3', tenantId: ROBOFLEX, userId: 'u22', profile: 'canais', team: true, since: base },
-    { id: 'VC-4', tenantId: ZONTEC, userId: 'u23', profile: 'abertura', team: true, since: base },
+    { id: 'VC-4', tenantId: ROBOFLEX, userId: 'u23', profile: 'abertura', team: true, since: base },
   ]
-  s.effortRules = [...defaultEffortRules(ROBOFLEX, base), ...defaultEffortRules(ZONTEC, base)]
+  s.effortRules = defaultEffortRules(ROBOFLEX, base)
   s.counters.VC = 4
   s.counters.EF = 1000
   s.counters.U = Math.max(s.counters.U ?? 0, 23)
@@ -104,12 +97,12 @@ export function seedCrmRoutine(s: ErpState) {
   effort('u22', ROBOFLEX, 'contact', 2, 'c6', 'Resposta sobre a nota de devolução.')
 
   // Mateus (Zontec, abertura)
-  effort('u23', ZONTEC, 'contact', 1, 'c4', 'Contato com a gerência do hotel sobre o enxoval.', { prospect: false, targetAccount: true })
-  effort('u23', ZONTEC, 'meeting', 2, 'c1', 'Demonstração do LifeGuard com a segurança do trabalho.', { prospect: false, targetAccount: true })
+  effort('u23', ROBOFLEX, 'contact', 1, 'c4', 'Contato com a gerência do hotel sobre o enxoval.', { prospect: false, targetAccount: true })
+  effort('u23', ROBOFLEX, 'meeting', 2, 'c1', 'Demonstração do LifeGuard com a segurança do trabalho.', { prospect: false, targetAccount: true })
 
   /* Oportunidades: trilha Soluções, recompra e registro via ChatGPT */
   const solution = (input: Partial<Opportunity> & Pick<Opportunity, 'id' | 'partnerId' | 'title' | 'stage' | 'value' | 'mrr' | 'solutionIds'>): Opportunity => ({
-    tenantId: ZONTEC, ownerId: 'u23', funnel: 'Soluções', temperature: 'Morno', probability: 20, nextAction: 'Agendar diagnóstico', expectedClose: addDays(today(), 45),
+    tenantId: ROBOFLEX, ownerId: 'u23', funnel: 'Soluções', temperature: 'Morno', probability: 20, nextAction: 'Agendar diagnóstico', expectedClose: addDays(today(), 45),
     source: 'Prospecção', contact: 'Responsável', segment: 'Indústria', dealType: 'Recorrente', createdAt: addDays(today(), -20) + 'T10:00:00.000Z', activities: [], ...input,
   })
   const probability: Record<string, number> = { Prospecção: 10, Discovery: 25, 'Cálculo de custo': 40, Demonstração: 55, Proposta: 70, Conquistado: 100, Implantação: 100 }
@@ -164,13 +157,11 @@ export function seedCrmRoutine(s: ErpState) {
     effort('u12', ROBOFLEX, 'meeting', 1, 'c5', 'O pátio aprovou o encaixe do coletor e pediu orçamento para 60 unidades.', { activityId: 'act-mcp-1', opportunityId: 'OPP-26043', source: 'OPP-26043:act-mcp-1:done' })
   }
 
-  /* Metas: Roboflex aprovada; Zontec aguarda aprovação, então não mede atingimento. */
+  /* Meta do tenant, aprovada por outra pessoa. */
   const year = Number(today().slice(0, 4))
   const monthly = (total: number) => Array.from({ length: 12 }, () => total / 12)
   s.salesGoals = [
-    { tenantId: ROBOFLEX, year, amount: 6_000_000, monthlyAmounts: monthly(6_000_000), savedBy: 'Lucas Lima', approvedBy: 'Marina Souza', approvedAt: `${year}-01-10T12:00:00.000Z`, cutoffDay: 28 },
-    { tenantId: ZONTEC, year, amount: 1_200_000, monthlyAmounts: monthly(1_200_000), savedBy: 'Lucas Lima' },
-    { tenantId: 'tenant-locacoes', year, amount: 360_000, monthlyAmounts: monthly(360_000), savedBy: 'Lucas Lima', approvedBy: 'Marina Souza', approvedAt: `${year}-01-10T12:00:00.000Z` },
+    { tenantId: ROBOFLEX, year, amount: 7_560_000, monthlyAmounts: monthly(7_560_000), savedBy: 'Lucas Lima', approvedBy: 'Marina Souza', approvedAt: `${year}-01-10T12:00:00.000Z`, cutoffDay: 28 },
   ]
 
   /* Canais: pedidos de marketplace do dono Larissa, atendimentos e notas ligadas ao pedido. */
@@ -214,7 +205,7 @@ export function seedCrmRoutine(s: ErpState) {
     note('NF4201', ROBOFLEX, current, early(current), 150_000),
     note('NF4202', ROBOFLEX, current, early(current), 80_000, { partnerId: 'c2', reconciled: false }),
     note('NF4203', ROBOFLEX, current, early(current), 31_000, { partnerId: 'c6', ownerId: 'u22', salesOrderId: 'PV-ML-2202' }),
-    note('NF5301', ZONTEC, last, '06', 38_000, { partnerId: 'c2', unit: 'MRR', ownerId: 'u23' }),
-    note('NF5302', ZONTEC, last, '08', 90_000, { partnerId: 'c5', unit: 'Implantação', ownerId: 'u23' }),
+    note('NF5301', ROBOFLEX, last, '06', 38_000, { partnerId: 'c2', unit: 'MRR', ownerId: 'u23' }),
+    note('NF5302', ROBOFLEX, last, '08', 90_000, { partnerId: 'c5', unit: 'Implantação', ownerId: 'u23' }),
   ]
 }

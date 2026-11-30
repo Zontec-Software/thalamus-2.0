@@ -22,8 +22,8 @@ const prevMonth = () => {
   const date = new Date(Date.UTC(year, month - 2, 1))
   return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`
 }
-const zontecOpportunity = (state: ErpState, solutionIds = ['Laundry']) => createOpportunity(state, {
-  ...input, tenantId: 'tenant-roboflex-sul', partnerId: 'c4', title: 'Laundry do hotel', ownerId: 'u23', funnel: 'Soluções', solutionIds,
+const solutionOpportunity = (state: ErpState, solutionIds = ['Laundry']) => createOpportunity(state, {
+  ...input, tenantId: 'tenant-roboflex', partnerId: 'c4', title: 'Laundry do hotel', ownerId: 'u23', funnel: 'Soluções', solutionIds,
 }, 'Mateus Barros')
 
 describe('acesso e supervisão', () => {
@@ -42,8 +42,7 @@ describe('acesso e supervisão', () => {
     const own = sellersInScope(state, ['tenant-roboflex'], { userId: 'u12', team: false, all: false })
     expect(own.map(entry => entry.userId)).toEqual(['u12'])
     const team = sellersInScope(state, ['tenant-roboflex'], { userId: 'u20', team: true, all: false })
-    expect(team.map(entry => entry.userId).sort()).toEqual(['u12', 'u21', 'u22'])
-    expect(team.some(entry => entry.tenantId === 'tenant-roboflex-sul')).toBe(false)
+    expect(team.map(entry => entry.userId).sort()).toEqual(['u12', 'u21', 'u22', 'u23'])
   })
 
   it('pendente e devolvida ficam fora do placar; validada entra; ninguém revisa o próprio registro', () => {
@@ -114,16 +113,16 @@ describe('acesso e supervisão', () => {
 describe('duas trilhas', () => {
   it('Soluções começa em Prospecção e exige solução do catálogo', () => {
     const state = createSeedState()
-    expect(() => createOpportunity(state, { ...input, tenantId: 'tenant-roboflex-sul', partnerId: 'c4', title: 'Sem solução', ownerId: 'u23', funnel: 'Soluções' }, 'Mateus')).toThrow(/solução/)
-    expect(() => zontecOpportunity(state, ['Outra coisa'])).toThrow(/catálogo/)
-    const opportunity = zontecOpportunity(state)
+    expect(() => createOpportunity(state, { ...input, tenantId: 'tenant-roboflex', partnerId: 'c4', title: 'Sem solução', ownerId: 'u23', funnel: 'Soluções' }, 'Mateus')).toThrow(/solução/)
+    expect(() => solutionOpportunity(state, ['Outra coisa'])).toThrow(/catálogo/)
+    const opportunity = solutionOpportunity(state)
     expect(opportunity).toMatchObject({ stage: 'Prospecção', funnel: 'Soluções', dealType: 'Recorrente', solutionIds: ['Laundry'] })
     expect(() => moveOpportunity(state, opportunity.id, 'Levantamento', 'Mateus')).toThrow(/não é fase da trilha/)
   })
 
   it('o Discovery barra o avanço até ter dor, decisor, linha de base e sucesso', () => {
     const state = createSeedState()
-    const opportunity = zontecOpportunity(state)
+    const opportunity = solutionOpportunity(state)
     moveOpportunity(state, opportunity.id, 'Discovery', 'Mateus')
     expect(() => moveOpportunity(state, opportunity.id, 'Cálculo de custo', 'Mateus')).toThrow(/Discovery/)
     saveDiscovery(state, opportunity.id, { pain: 'Perda de enxoval', decider: 'Gerência', baseline: '8% de perda', success: 'Perda abaixo de 3%' }, undefined, 'Mateus')
@@ -132,9 +131,9 @@ describe('duas trilhas', () => {
     expect(() => moveOpportunity(state, opportunity.id, 'Implantação', 'Mateus')).toThrow()
   })
 
-  it('aceitar a proposta da Zontec não gera pedido; habilita a implantação, uma só vez', () => {
+  it('aceitar a proposta de Soluções não gera pedido; habilita a implantação, uma só vez', () => {
     const state = createSeedState()
-    const opportunity = zontecOpportunity(state)
+    const opportunity = solutionOpportunity(state)
     expect(() => createProposal(state, opportunity.id, 'Mateus')).toThrow(/Discovery/)
     saveDiscovery(state, opportunity.id, { pain: 'Perda de enxoval', decider: 'Gerência', baseline: '8%', success: 'Abaixo de 3%' }, undefined, 'Mateus')
     const proposal = createProposal(state, opportunity.id, 'Mateus')
@@ -150,10 +149,10 @@ describe('duas trilhas', () => {
     expect(opportunityIsOpen(opportunity)).toBe(false)
 
     expect(() => startImplementation(state, opportunity.id, { responsibleId: '', milestone: 'Kickoff' }, 'Mateus')).toThrow()
-    startImplementation(state, opportunity.id, { responsibleId: 'u19', milestone: 'Kickoff com a lavanderia' }, 'Mateus')
+    startImplementation(state, opportunity.id, { responsibleId: 'u13', milestone: 'Kickoff com a lavanderia' }, 'Mateus')
     expect(opportunity.stage).toBe('Implantação')
-    expect(opportunity.implementation).toMatchObject({ responsibleId: 'u19', milestone: 'Kickoff com a lavanderia' })
-    expect(() => startImplementation(state, opportunity.id, { responsibleId: 'u19', milestone: 'Outro' }, 'Mateus')).toThrow(/já começou/)
+    expect(opportunity.implementation).toMatchObject({ responsibleId: 'u13', milestone: 'Kickoff com a lavanderia' })
+    expect(() => startImplementation(state, opportunity.id, { responsibleId: 'u13', milestone: 'Outro' }, 'Mateus')).toThrow(/já começou/)
   })
 
   it('só fases abertas entram no pipeline e a Conquistada conta como MRR e implantação, não como venda avulsa', () => {
@@ -161,7 +160,7 @@ describe('duas trilhas', () => {
     const win = state.opportunities.find(entry => entry.id === 'OPP-26052')!
     expect(opportunityIsOpen(win)).toBe(false)
     const period = win.wonAt!.slice(0, 7)
-    const total = conquestsIn(state, ['tenant-roboflex-sul'], period)
+    const total = conquestsIn(state, ['tenant-roboflex'], period)
     expect(total.mrr).toBeGreaterThanOrEqual(5400)
     expect(total.setup).toBeGreaterThanOrEqual(60000)
     expect(total.oneOff).toBe(0)
@@ -285,22 +284,21 @@ describe('faturamento e canais', () => {
     const state = createSeedState()
     const month = prevMonth()
     const result = billingForMonth(state, ['tenant-roboflex'], month)
-    expect(result.actual).toBe(485_000)
+    expect(result.actual).toBe(613_000)
     expect(result.excluded.map(entry => entry.reason).sort()).toEqual(['Cancelada', 'Devolvida', 'Duplicada', 'Intercompany'])
     expect(result.reconciliation).toBe('conciliado')
-    expect(result.goal).toBeCloseTo(500_000)
-    expect(result.ratio).toBeCloseTo(0.97)
-    expect(result.gap).toBeCloseTo(15_000)
+    expect(result.goal).toBeCloseTo(630_000)
+    expect(result.ratio).toBeCloseTo(0.973, 2)
+    expect(result.gap).toBeCloseTo(17_000)
   })
 
-  it('mês sem conciliação não é zero, e meta sem aprovação não mede atingimento', () => {
+  it('mês sem conciliação não é zero, e a nota separa mensalidade de implantação', () => {
     const state = createSeedState()
     const year = Number(today().slice(0, 4))
     const empty = billingForMonth(state, ['tenant-roboflex'], `${year}-01`)
     expect(empty).toMatchObject({ actual: null, ratio: null, reconciliation: 'sem conciliação' })
-    const zontec = billingForMonth(state, ['tenant-roboflex-sul'], prevMonth())
-    expect(zontec).toMatchObject({ goal: null, ratio: null, actual: 128_000 })
-    expect(zontec.units).toMatchObject({ MRR: 38_000, 'Implantação': 90_000, 'Venda avulsa': 0 })
+    const solutions = billingForMonth(state, ['tenant-roboflex'], prevMonth())
+    expect(solutions.units).toMatchObject({ MRR: 38_000, 'Implantação': 90_000 })
   })
 
   it('nota ainda sem conciliação deixa a competência parcial e fora da soma', () => {
@@ -318,17 +316,18 @@ describe('faturamento e canais', () => {
     goal.cutoffDay = 15
     const result = billingForMonth(state, ['tenant-roboflex'], month)
     expect(result.excluded.some(entry => entry.reason === 'Após a data de corte')).toBe(true)
-    expect(result.actual).toBe(275_000)
+    expect(result.actual).toBe(403_000)
   })
 
   it('quem gravou a meta não a aprova, e gravar de novo zera a aprovação', () => {
     const state = createSeedState()
     const year = Number(today().slice(0, 4))
-    expect(() => approveSalesGoal(state, 'tenant-roboflex-sul', year, 'Lucas Lima')).toThrow(/gravou/)
-    approveSalesGoal(state, 'tenant-roboflex-sul', year, 'Marina Souza')
-    expect(billingForMonth(state, ['tenant-roboflex-sul'], prevMonth()).goal).toBeCloseTo(100_000)
-    setSalesGoal(state, 'tenant-roboflex-sul', year, 2_400_000, undefined, 'Lucas Lima')
-    expect(billingForMonth(state, ['tenant-roboflex-sul'], prevMonth()).goal).toBeNull()
+    expect(billingForMonth(state, ['tenant-roboflex'], prevMonth()).goal).toBeCloseTo(630_000)
+    setSalesGoal(state, 'tenant-roboflex', year, 2_400_000, undefined, 'Lucas Lima')
+    expect(billingForMonth(state, ['tenant-roboflex'], prevMonth())).toMatchObject({ goal: null, ratio: null })
+    expect(() => approveSalesGoal(state, 'tenant-roboflex', year, 'Lucas Lima')).toThrow(/gravou/)
+    approveSalesGoal(state, 'tenant-roboflex', year, 'Marina Souza')
+    expect(billingForMonth(state, ['tenant-roboflex'], prevMonth()).goal).toBeCloseTo(200_000)
   })
 
   it('o atendimento do marketplace liga canal, cliente e pedido sem trocar o dono da conta', () => {

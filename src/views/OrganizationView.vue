@@ -1,60 +1,22 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, reactive, watch } from 'vue'
 import { Plus, ShieldCheck, X } from 'lucide-vue-next'
-import { companyAccessOf } from '../domain/organization'
 import { AREAS } from '../navigation'
 import { useErpStore } from '../stores/erp'
 import { useUiStore } from '../stores/ui'
 
 const store = useErpStore()
 const ui = useUiStore()
-const scope = ref(ui.activeTenantId)
-watch(() => ui.activeTenantId, id => { scope.value = id })
-const members = computed(() => {
-  const groupId = store.state.tenants.find(entry => entry.id === ui.activeTenantId)?.groupId
-  return groupId ? store.state.tenants.filter(entry => entry.groupId === groupId && entry.status === 'Ativa') : []
-})
-const canGroup = computed(() => store.can('organizacao.consultar_consolidado') && members.value.length > 1)
-const groupView = computed(() => canGroup.value && scope.value === 'grupo')
-const viewingTenantId = computed(() => {
-  if (!canGroup.value || scope.value === 'grupo') return groupView.value ? '' : ui.activeTenantId
-  return members.value.some(entry => entry.id === scope.value) ? scope.value : ui.activeTenantId
-})
-const scopeLabel = computed(() => {
-  if (groupView.value) return store.state.economicGroups.find(entry => entry.id === members.value[0]?.groupId)?.name ?? 'Grupo'
-  return store.state.tenants.find(entry => entry.id === (viewingTenantId.value || ui.activeTenantId))?.tradeName ?? ''
-})
-const profiles = computed(() => store.state.accessProfiles.filter(entry => entry.tenantId === (viewingTenantId.value || ui.activeTenantId)))
+const viewingTenantId = computed(() => ui.activeTenantId)
+const scopeLabel = computed(() => store.state.tenants.find(entry => entry.id === viewingTenantId.value)?.tradeName ?? '')
+const profiles = computed(() => store.state.accessProfiles.filter(entry => entry.tenantId === viewingTenantId.value))
 const companyUsers = computed(() => store.state.users.filter(user => !user.platformMaster && store.state.userProfileAssignments.some(entry => entry.userId === user.id && entry.tenantId === viewingTenantId.value)))
 const canEditAccess = computed(() => store.can('organizacao.acessos.gerir'))
-const catalogHere = computed(() => !groupView.value && viewingTenantId.value === ui.activeTenantId)
-const canEditHere = computed(() => canEditAccess.value && !groupView.value)
+const canEditHere = computed(() => canEditAccess.value)
 const grant = reactive({ userId: '', profileId: '' })
-const outsiders = computed(() => {
-  const here = viewingTenantId.value
-  if (!here) return []
-  const memberIds = new Set(members.value.map(entry => entry.id))
-  return store.state.users.filter(user => {
-    if (user.platformMaster) return false
-    if (store.state.userProfileAssignments.some(entry => entry.userId === user.id && entry.tenantId === here)) return false
-    const person = store.state.persons.find(entry => entry.id === user.personId)
-    const origin = person?.tenantId ?? user.homeTenantId
-    return !!origin && origin !== here && memberIds.has(origin)
-  })
-})
-const groupRows = computed(() => store.state.users
-  .filter(user => !user.platformMaster && members.value.some(tenant => companyAccessOf(store.state, user.id, tenant.id).profileNames.length))
-  .map(user => ({
-    user,
-    home: store.state.tenants.find(entry => entry.id === (store.state.persons.find(person => person.id === user.personId)?.tenantId ?? user.homeTenantId))?.tradeName ?? '—',
-    cells: members.value.map(tenant => ({ tenantId: tenant.id, ...companyAccessOf(store.state, user.id, tenant.id) })),
-  }))
-  .sort((a, b) => a.user.name.localeCompare(b.user.name, 'pt-BR')))
-function originName(userId: string) {
-  const user = store.state.users.find(entry => entry.id === userId)
-  const person = store.state.persons.find(entry => entry.id === user?.personId)
-  return store.state.tenants.find(entry => entry.id === (person?.tenantId ?? user?.homeTenantId))?.tradeName ?? ''
-}
+/** Contas do tenant que ainda não têm nenhum perfil. */
+const withoutProfile = computed(() => store.state.users.filter(user => !user.platformMaster
+  && !store.state.userProfileAssignments.some(entry => entry.userId === user.id && entry.tenantId === viewingTenantId.value)))
 function grantAccess() {
   if (!grant.userId || !grant.profileId) return
   store.assignProfile(grant.userId, grant.profileId, true)
@@ -100,15 +62,10 @@ function createProfile() {
 
 <template>
   <div class="toolbar">
-    <p v-if="groupView">A soma do {{ scopeLabel }} mostra em qual empresa cada conta entra. Ela não concede perfil.</p>
-    <p v-else>Acesso da {{ scopeLabel }}. O perfil se concede aqui. Acesso sem vínculo não cria usuário nem cadastro. Um emprego novo nasce em Pessoas, em Contratar aqui também.</p>
-    <div v-if="canGroup" class="seg" aria-label="Empresa ou grupo">
-      <button v-for="tenant in members" :key="tenant.id" type="button" :class="{ on: scope === tenant.id }" @click="scope = tenant.id">{{ tenant.tradeName }}</button>
-      <button type="button" :class="{ on: scope === 'grupo' }" @click="scope = 'grupo'">Grupo</button>
-    </div>
+    <p>Acesso da {{ scopeLabel }}. O perfil se concede aqui. O cadastro da pessoa nasce em Pessoas.</p>
   </div>
 
-  <section v-if="catalogHere" class="grid-2">
+  <section class="grid-2">
     <article class="card">
       <div class="section-head"><div><h2><ShieldCheck :size="18" /> Perfis</h2><p>O vínculo é aqui: escolha o perfil, marque as funcionalidades e salve. A conta recebe o perfil; o perfil define o que ela pode fazer. Admin recebe todas e não se edita.</p></div></div>
       <select v-model="selectedId.value" class="filter"><option v-for="profile in profiles" :key="profile.id" :value="profile.id">{{ profile.name }}{{ profile.system ? ' · sistema' : '' }}</option></select>
@@ -136,24 +93,7 @@ function createProfile() {
       <button class="button small" :disabled="!canEditAccess" @click="createProfile"><Plus :size="14" /> Criar e configurar</button>
     </article>
   </section>
-  <p v-else-if="!groupView" class="hint">Os perfis da {{ scopeLabel }} já existem. Aqui você concede e tira. Um perfil novo se cria dentro da empresa.</p>
-
-  <article v-if="groupView" class="card flush">
-    <div class="section-head"><div><h2>Mapa do grupo</h2><p>Cada coluna é uma empresa. O texto diz se a conta trabalha lá ou só entra.</p></div></div>
-    <table>
-      <thead><tr><th>Conta</th><th>Vínculo</th><th v-for="tenant in members" :key="tenant.id">{{ tenant.tradeName }}</th></tr></thead>
-      <tbody><tr v-for="row in groupRows" :key="row.user.id">
-        <td><span class="cell-main">{{ row.user.name }}</span><span class="cell-sub">{{ row.user.email ?? 'Sem e-mail' }}</span></td>
-        <td>{{ row.home }}</td>
-        <td v-for="cell in row.cells" :key="cell.tenantId">
-          <template v-if="cell.profileNames.length"><span class="cell-main">{{ cell.profileNames.join(' · ') }}</span><span class="cell-sub">{{ cell.employed ? 'Vínculo' : 'Acesso sem vínculo' }}</span></template>
-          <span v-else class="cell-sub">—</span>
-        </td>
-      </tr></tbody>
-    </table>
-  </article>
-
-  <article v-else class="card flush" data-tour="permissions">
+  <article class="card flush" data-tour="permissions">
     <div class="section-head"><div><h2>Contas e perfis da {{ scopeLabel }}</h2><p>{{ canEditHere ? 'Adicione perfis pelo + Perfil e retire pelo × da etiqueta. Contas sem cadastro RH podem receber acesso e ser vinculadas depois.' : 'Somente quem gere acessos altera os perfis.' }}</p></div></div>
     <table>
       <thead><tr><th>Conta</th><th>Setor</th><th>Perfis</th></tr></thead>
@@ -173,15 +113,15 @@ function createProfile() {
         </td>
       </tr></tbody>
     </table>
-    <div v-if="canEditHere && outsiders.length" class="inline-form row">
-      <select v-model="grant.userId" class="filter" aria-label="Conta de outra empresa">
-        <option value="">Conta de outra empresa do grupo</option>
-        <option v-for="user in outsiders" :key="user.id" :value="user.id">{{ user.name }} · {{ originName(user.id) }}</option>
+    <div v-if="canEditHere && withoutProfile.length" class="inline-form row">
+      <select v-model="grant.userId" class="filter" aria-label="Conta sem perfil">
+        <option value="">Conta sem perfil nesta empresa</option>
+        <option v-for="user in withoutProfile" :key="user.id" :value="user.id">{{ user.name }}</option>
       </select>
       <select v-model="grant.profileId" class="filter" aria-label="Perfil a conceder">
         <option v-for="profile in profiles" :key="profile.id" :value="profile.id">{{ profile.name }}</option>
       </select>
-      <button class="button small" :disabled="!grant.userId || !grant.profileId" @click="grantAccess">Conceder acesso sem vínculo</button>
+      <button class="button small" :disabled="!grant.userId || !grant.profileId" @click="grantAccess">Conceder perfil</button>
     </div>
   </article>
 </template>

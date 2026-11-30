@@ -61,13 +61,12 @@ describe('conta Google', () => {
     expect(user.active).toBe(false)
   })
 
-  it('não cria conta Google ao conceder acesso em outra empresa', () => {
+  it('não cria conta Google ao conceder perfil', () => {
     const state = createSeedState()
     const before = state.directoryAccounts.length
-    const profile = state.accessProfiles.find(entry => entry.tenantId === TENANT && entry.system)!
-    grantCompanyAccess(state, 'u18', TENANT, profile.id, 'Marina')
+    const profile = state.accessProfiles.find(entry => entry.tenantId === TENANT && !state.userProfileAssignments.some(link => link.userId === 'u12' && link.profileId === entry.id))!
+    grantCompanyAccess(state, 'u12', TENANT, profile.id, 'Marina')
     expect(state.directoryAccounts).toHaveLength(before)
-    expect(state.directoryAccounts.some(entry => entry.personId === 'p-u18' && entry.tenantId === TENANT)).toBe(false)
   })
 
   it('o adaptador simulado recusa sem devolver senha', async () => {

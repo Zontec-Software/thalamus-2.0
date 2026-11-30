@@ -27,6 +27,15 @@ A tabela `OWNERSHIP` (exibida na tela **Integração Omie**) define o dono de ca
 | Nota de custo | Omie | Omie → Thalamus | Entra no realizado. Sem documento de origem, o vínculo é manual em Ações |
 | Pagamento, parcial e estorno da NF | Omie | Omie → Thalamus | Webhook + conciliação incremental |
 
+## Uma chave do Omie por empresa
+
+O tenant é um só; as empresas (Roboflex, Zontec...) são cadastradas em **Cadastros gerais → Empresas**. Em **Integração Omie → Chaves por empresa**, quem tem `integracao.chave.gerir` vincula uma chave e um segredo a cada empresa.
+
+- Cada empresa tem no máximo uma chave; a mesma chave não serve a duas empresas.
+- O registro que carrega a empresa (por exemplo, a proposta da Zontec) vai para o Omie da Zontec. O que não carrega empresa usa a empresa padrão. Quais entidades carregam a empresa é decidido ao evoluir cada módulo.
+- Empresa inexistente, inativa ou sem chave não sincroniza: a troca fica como **ignorado**, com o motivo (`omieBlock` e `omieConnectionFor`, em `src/domain/engine.ts`).
+- O segredo é informado e descartado: o mockup guarda só a marca de que existe. No oficial, o segredo vai para o cofre do backend.
+
 ## Fonte oficial por entidade
 
 O Thalamus funciona sem o Omie. Quando a empresa usa o Omie, a tela **Integração Omie** registra, para cada entidade (cliente, fornecedor, pedido de venda, pedido de compra, produto, categoria financeira, centro de custo e faturamento), a **fonte oficial** (Thalamus, Omie ou Pendente) e o **sentido** (enviar, receber ou bidirecional). A decisão é de quem tem `integracao.fonte.decidir`.
@@ -72,7 +81,7 @@ Eventos sem categoria, com múltiplas categorias ou com erro ficam na fila de ex
 
 ## No sistema oficial
 
-O adaptador real está no `thalamus2-kernel` (`Integrations\OmieClient`), com a chave por empresa registrada pelo mestre na Plataforma do core. O oficial chama hoje: `UpsertProduto` (Engenharia, botão Enviar ao Omie do item), `UpsertCliente` (Comercial, parceiro), `IncluirCategoria`/`AlterarCategoria` e `ListarMovimentos` (Finanças: categorias e pagamentos baixados como realizado). Pedidos, NF-e, estoque, compras, expedição e webhooks seguem só aqui no mockup.
+O adaptador real está no `thalamus2-kernel` (`Integrations\OmieClient`), com a chave por empresa. (Na homologação a chave ainda é registrada pelo mestre na Plataforma do core; passa para o módulo Administração nas próximas fases.) O oficial chama hoje: `UpsertProduto` (Engenharia, botão Enviar ao Omie do item), `UpsertCliente` (Comercial, parceiro), `IncluirCategoria`/`AlterarCategoria` e `ListarMovimentos` (Finanças: categorias e pagamentos baixados como realizado). Pedidos, NF-e, estoque, compras, expedição e webhooks seguem só aqui no mockup.
 
 ## Próxima etapa
 

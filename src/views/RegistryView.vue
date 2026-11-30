@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 import { Plus } from 'lucide-vue-next'
+import CompaniesPanel from '../components/CompaniesPanel.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 import { REGISTRY_KINDS } from '../domain/registry'
 import { useErpStore } from '../stores/erp'
@@ -9,11 +10,13 @@ import type { RegistryEntry, RegistryKind } from '../types/domain'
 
 const store = useErpStore()
 const ui = useUiStore()
+const tab = ref<'empresas' | 'listas'>('empresas')
 const kind = ref<RegistryKind>('Origem de oportunidade')
 const form = reactive({ id: '', code: '', description: '' })
 const editing = ref(false)
 
 const canManage = computed(() => store.can('modulo.cadastros_gerais.gerir'))
+const companyCount = computed(() => store.state.companies.filter(entry => entry.tenantId === ui.activeTenantId && entry.status === 'Ativa').length)
 const entries = computed(() => store.state.registry.filter(entry => entry.tenantId === ui.activeTenantId && entry.kind === kind.value))
 const countOf = (value: RegistryKind) => store.state.registry.filter(entry => entry.tenantId === ui.activeTenantId && entry.kind === value && entry.status === 'Ativo').length
 const usedBy: Record<RegistryKind, string> = {
@@ -38,11 +41,14 @@ function save() {
 <template>
   <div class="toolbar">
     <div class="filter-row">
-      <button v-for="value in REGISTRY_KINDS" :key="value" class="chip" :class="{ active: kind === value }" @click="kind = value; editing = false">{{ value }} <b>{{ countOf(value) }}</b></button>
+      <button class="chip" :class="{ active: tab === 'empresas' }" @click="tab = 'empresas'; editing = false">Empresas <b>{{ companyCount }}</b></button>
+      <button v-for="value in REGISTRY_KINDS" :key="value" class="chip" :class="{ active: tab === 'listas' && kind === value }" @click="tab = 'listas'; kind = value; editing = false">{{ value }} <b>{{ countOf(value) }}</b></button>
     </div>
-    <button v-if="canManage" data-tour="new-record" class="button" @click="start()"><Plus :size="15" /> Nova opção</button>
+    <button v-if="canManage && tab === 'listas'" data-tour="new-record" class="button" @click="start()"><Plus :size="15" /> Nova opção</button>
   </div>
-  <p class="hint">Listas compartilhadas pelos módulos. Cada opção existe uma vez por empresa; inativar tira da escolha sem apagar o histórico. Usada em: {{ usedBy[kind] }}.</p>
+  <CompaniesPanel v-if="tab === 'empresas'" />
+  <template v-else>
+  <p class="hint">Listas compartilhadas pelos módulos. Cada opção existe uma vez para todas as empresas; inativar tira da escolha sem apagar o histórico. Usada em: {{ usedBy[kind] }}.</p>
 
   <article class="card flush" data-tour="record-list">
     <div v-if="editing" class="inline-form">
@@ -70,4 +76,5 @@ function save() {
     </table>
     <p v-if="!entries.length" class="empty-note">Nenhuma opção cadastrada.</p>
   </article>
+  </template>
 </template>

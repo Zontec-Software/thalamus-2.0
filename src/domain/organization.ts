@@ -1,8 +1,8 @@
 import type { ErpState } from './engine'
-import { DomainError, log, nextId, now, today } from './engine'
+import { DomainError, log, nextId, today } from './engine'
 import { sectorOf } from './enterprise'
 import { CNH_CATEGORIES, EDUCATION, GENDER, MARITAL_STATUS, PCD, RACE, SEX, SHIRT_SIZES, SHOE_SIZES, STATES } from './personCatalog'
-import type { Employment, IdentityLink, JobCatalog, JobLevel, JobPosition, Person, ProjectParticipation, Role, Sector, User, WorkShift } from '../types/domain'
+import type { Employment, JobCatalog, JobLevel, JobPosition, Person, Role, Sector, User, WorkShift } from '../types/domain'
 
 /** Campos que não saem da empresa, nem no projeto nem no diretório. */
 export const SENSITIVE_PERSON_KEYS = ['cpf', 'rg', 'cnh', 'birthDate', 'race', 'pcd', 'drugAllergy', 'foodAllergy', 'controlledMedicine', 'address', 'banks', 'family', 'salary'] as const
@@ -307,15 +307,6 @@ export function removeShift(state: ErpState, id: string, actor: string) {
   return shift
 }
 
-/** Turno sai da lista da empresa. Vazio é permitido: a pessoa nasce sem turno até escolher um. */
-function canonicalShift(state: ErpState, tenantId: string, name: string) {
-  const trimmed = name.trim()
-  if (!trimmed) return ''
-  const found = state.shifts.find(entry => entry.tenantId === tenantId && sameText(entry.name, trimmed))
-  if (!found) throw new DomainError('Cadastre o turno antes de usar')
-  return found.name
-}
-
 /** Sobe a cadeia de chefia. Serve para impedir que uma vaga responda a quem já está abaixo dela. */
 function reportsUpTo(state: ErpState, startId: string, targetId: string) {
   const seen = new Set<string>()
@@ -506,94 +497,12 @@ export function personView(role: Role, sessionUserId: string, person: Person, ac
   return 'profissional'
 }
 
-export function suggestIdentity(state: ErpState, personId: string, actor: string) {
-  const person = find(state.persons, personId, 'Pessoa')
-  const email = (person.corporateEmail || person.personalEmail || '').trim().toLowerCase()
-  const match = state.persons.find(other => other.id !== person.id && other.tenantId !== person.tenantId && (
-    (person.cpf && other.cpf === person.cpf) || (email && (other.corporateEmail || other.personalEmail || '').trim().toLowerCase() === email)
-  ))
-  if (!match) return undefined
-  const existing = state.identityLinks.find(entry => entry.status !== 'Recusado' && ((entry.leftPersonId === person.id && entry.rightPersonId === match.id) || (entry.leftPersonId === match.id && entry.rightPersonId === person.id)))
-  if (existing) return existing
-  const link: IdentityLink = {
-    id: nextId(state, 'IDN'), leftPersonId: person.id, rightPersonId: match.id, status: 'Sugerido',
-    basis: person.cpf && match.cpf === person.cpf ? 'CPF' : 'E-mail', at: now(),
-  }
-  state.identityLinks.unshift(link)
-  log(state, 'Pessoas', actor, `Possível mesma pessoa: ${person.fullName}. Nada foi unido.`, undefined, person.id)
-  return link
-}
-
-export function confirmIdentity(state: ErpState, linkId: string, actor: string) {
-  const link = find(state.identityLinks, linkId, 'Ligação')
-  if (link.status === 'Recusado') throw new DomainError('A sugestão recusada não se confirma sozinha')
-  link.status = 'Confirmado'
-  link.actor = actor
-  link.at = now()
-  log(state, 'Pessoas', actor, 'Ligação de identidade confirmada por uma pessoa', undefined, link.id)
-  return link
-}
-
-export function refuseIdentity(state: ErpState, linkId: string, actor: string) {
-  const link = find(state.identityLinks, linkId, 'Ligação')
-  link.status = 'Recusado'
-  link.actor = actor
-  link.at = now()
-  log(state, 'Pessoas', actor, 'Sugestão de identidade recusada. Os cadastros continuam separados.', undefined, link.id)
-  return link
-}
-
-function jobTitleOf(state: ErpState, person: Person) {
-  const account = state.users.find(entry => entry.personId === person.id && entry.homeTenantId === person.tenantId)
-  const position = account?.positionId ? state.positions.find(entry => entry.id === account.positionId) : undefined
-  const job = position ? state.jobs.find(entry => entry.id === position.jobId) : undefined
-  return job?.name ?? position?.name ?? 'Colaborador'
-}
-
-/** Cartão do diretório. Não carrega documento, saúde, salário, banco nem endereço. */
-export function directoryCard(state: ErpState, person: Person) {
-  const tenant = state.tenants.find(entry => entry.id === person.tenantId)
-  const link = state.identityLinks.find(entry => entry.leftPersonId === person.id || entry.rightPersonId === person.id)
-  return {
-    personId: person.id,
-    tenantId: person.tenantId,
-    tenantName: tenant?.tradeName ?? person.tenantId,
-    name: person.fullName,
-    photo: person.photo,
-    jobTitle: jobTitleOf(state, person),
-    contact: person.corporateEmail || '',
-    linkStatus: link?.status,
-  }
-}
-
-export function groupDirectory(state: ErpState, tenantId: string) {
-  const tenant = state.tenants.find(entry => entry.id === tenantId)
-  const peers = new Set(state.tenants.filter(entry => entry.groupId && entry.groupId === tenant?.groupId).map(entry => entry.id))
-  return state.persons.filter(entry => entry.tenantId !== tenantId && peers.has(entry.tenantId)).map(entry => directoryCard(state, entry))
-}
-
-export function addProjectParticipation(state: ErpState, hostTenantId: string, projectId: string, personId: string, role: string, actor: string) {
-  const project = find(state.projects, projectId, 'Projeto')
-  const person = find(state.persons, personId, 'Pessoa')
-  if (person.tenantId === hostTenantId) throw new DomainError('Quem já é da empresa entra na equipe do projeto, sem participação cruzada')
-  if (!role.trim()) throw new DomainError('Informe o papel no projeto')
-  if (state.projectParticipations.some(entry => entry.projectId === projectId && entry.personId === personId)) throw new DomainError('Esta pessoa já participa do projeto')
-  const card: ProjectParticipation = {
-    id: nextId(state, 'PRT'), projectId, hostTenantId, personId, sourceTenantId: person.tenantId,
-    displayName: person.fullName, jobTitle: jobTitleOf(state, person), contact: person.corporateEmail || '', role: role.trim(),
-  }
-  if (SENSITIVE_PERSON_KEYS.some(key => key in card)) throw new DomainError('A participação não leva dado sensível')
-  state.projectParticipations.unshift(card)
-  log(state, 'Projetos', actor, `${card.displayName} participa de ${project.name} sem mudar de empresa`, undefined, project.id)
-  return card
-}
-
-/** Perfil manual na outra empresa. Não cria pessoa, vínculo nem headcount. */
+/** Perfil para a conta no tenant. Não cria pessoa, vínculo nem headcount. */
 export function grantCompanyAccess(state: ErpState, userId: string, tenantId: string, profileId: string, actor: string) {
   const user = find(state.users, userId, 'Conta')
   if (user.platformMaster) throw new DomainError('O mestre da plataforma não recebe perfil de empresa')
   const profile = find(state.accessProfiles, profileId, 'Perfil')
-  if (profile.tenantId !== tenantId) throw new DomainError('O perfil é da empresa que recebe o acesso')
+  if (profile.tenantId !== tenantId) throw new DomainError('O perfil é do tenant que recebe o acesso')
   if (state.userProfileAssignments.some(entry => entry.userId === userId && entry.tenantId === tenantId && entry.profileId === profileId)) throw new DomainError('Este perfil já está atribuído')
   const persons = state.persons.length
   const positions = state.positions.length
@@ -620,64 +529,15 @@ export function linkAccountToPerson(state: ErpState, userId: string, personId: s
   return user
 }
 
-/** Segundo vínculo formal. Nasce outro cadastro, só com nome e contato, ligado por confirmação humana. */
-export function openLinkedEmployment(state: ErpState, sourcePersonId: string, tenantId: string, input: { sector: string; positionId?: string; contractType: string; startedOn: string; profileId: string; shift: User['shift'] }, actor: string) {
-  const source = find(state.persons, sourcePersonId, 'Pessoa')
-  if (source.tenantId === tenantId) throw new DomainError('Esta pessoa já pertence à empresa')
-  if (!input.sector.trim() || !input.contractType.trim()) throw new DomainError('Informe setor e tipo de contrato')
-  const profile = find(state.accessProfiles, input.profileId, 'Perfil')
-  if (profile.tenantId !== tenantId) throw new DomainError('O perfil é da empresa do novo vínculo')
-  if (input.positionId) assertPositionRoom(state, input.positionId)
-  const person = blankPerson(nextId(state, 'PES'), tenantId, source.fullName, source.corporateEmail)
-  state.persons.push(person)
-  const employment: Employment = {
-    id: nextId(state, 'EMP'), tenantId, personId: person.id, contractType: input.contractType.trim(), startedOn: input.startedOn, status: 'Ativo',
-  }
-  state.employments.push(employment)
-  const user: User = {
-    id: `u${String(state.counters.U = (state.counters.U ?? 15) + 1)}`,
-    name: person.fullName, role: profile.simulatedRole ?? 'Operador', sector: input.sector.trim(), shift: canonicalShift(state, tenantId, input.shift), pin: String(1000 + (state.counters.U * 37) % 9000),
-    email: undefined, positionId: input.positionId, personId: person.id, homeTenantId: tenantId, active: true,
-  }
-  state.users.push(user)
-  grantCompanyAccess(state, user.id, tenantId, profile.id, actor)
-  const link: IdentityLink = {
-    id: nextId(state, 'IDN'), leftPersonId: source.id, rightPersonId: person.id, status: 'Confirmado', basis: 'Confirmação humana', actor, at: now(),
-  }
-  state.identityLinks.unshift(link)
-  if (person.cpf || person.banks.length || person.address) throw new DomainError('O novo vínculo não copia dado sensível')
-  log(state, 'Pessoas', actor, `${person.fullName} ganhou vínculo em outra empresa, sem unir os cadastros`, undefined, person.id)
-  return { person, user, employment, link }
-}
-
-/** Perfil da conta numa empresa: nomes e se existe emprego lá. Não cria cadastro. */
-export function companyAccessOf(state: ErpState, userId: string, tenantId: string) {
-  const user = find(state.users, userId, 'Conta')
-  const employed = state.persons.some(entry => entry.id === user.personId && entry.tenantId === tenantId)
-    || state.employments.some(entry => entry.personId === user.personId && entry.tenantId === tenantId && entry.status === 'Ativo')
-  const profileNames = state.userProfileAssignments
-    .filter(entry => entry.userId === userId && entry.tenantId === tenantId)
-    .flatMap(entry => {
-      const profile = state.accessProfiles.find(candidate => candidate.id === entry.profileId)
-      return profile ? [profile.name] : []
-    })
-  return { employed, profileNames }
-}
-
 /**
- * Concede ou tira um perfil. Outra empresa só entra com a consulta do grupo e se for do mesmo grupo.
- * A conta continua a mesma: não nasce pessoa, vínculo nem posição.
+ * Concede ou tira um perfil do próprio tenant. A conta continua a mesma: não nasce pessoa, vínculo nem posição.
+ * Perfil de outro tenant não se atribui por aqui.
  */
-export function setCompanyProfile(state: ErpState, actorTenantId: string, userId: string, profileId: string, assigned: boolean, actor: string, canCrossGroup: boolean) {
+export function setCompanyProfile(state: ErpState, actorTenantId: string, userId: string, profileId: string, assigned: boolean, actor: string) {
   const user = find(state.users, userId, 'Conta')
   if (user.platformMaster) throw new DomainError('A identidade da plataforma não recebe perfil de empresa')
   const profile = find(state.accessProfiles, profileId, 'Perfil')
-  const home = find(state.tenants, actorTenantId, 'Empresa')
-  const target = find(state.tenants, profile.tenantId, 'Empresa')
-  if (profile.tenantId !== actorTenantId) {
-    if (!canCrossGroup) throw new DomainError('Sem permissão para o acesso de outra empresa do grupo')
-    if (!home.groupId || home.groupId !== target.groupId) throw new DomainError('A empresa não está no grupo')
-  }
+  if (profile.tenantId !== actorTenantId) throw new DomainError('O perfil é de outro tenant')
   const persons = state.persons.length
   const employments = state.employments.length
   const current = state.userProfileAssignments.find(entry => entry.userId === userId && entry.profileId === profileId && entry.tenantId === profile.tenantId)

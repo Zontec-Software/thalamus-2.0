@@ -30,16 +30,14 @@ Toda tela, regra e módulo do Thalamus 2.0 é avaliado contra estas sete leis:
 4. **Gestão à vista.** Desvio, alerta e responsável aparecem sem procurar.
 5. **Papéis claros.** Cada ação tem um dono; a tela mostra quem faz e quem decide.
 6. **Módulos definidos.** Fronteira clara por módulo, sem função duplicada.
-7. **Multitenant.** Todo dado pertence a uma empresa; o grupo é leitura autorizada, nunca mistura.
+7. **Multitenant.** Todo dado pertence a um tenant; a empresa é cadastro interno e decide para qual Omie o registro vai.
 
-## Multitenancy e grupos econômicos
+## Multitenancy e empresas
 
-- O Thalamus 2.0 é multitenant: cada empresa é um tenant e todo dado de negócio pertence a exatamente um tenant.
-- Grupo econômico é uma relação entre empresas; ele **não** mistura os dados operacionais das empresas.
-- Consulta consolidada de grupo só é permitida a usuários que tenham permissão explícita para o grupo, o módulo e a ação. A API sempre restringe a consulta aos tenants autorizados.
-- Código novo de domínio, persistência, endpoint, fila, integração e auditoria deve carregar o contexto do tenant. Nunca usar o tenant recebido diretamente do navegador sem validar a associação do usuário.
-- Agregados entre empresas (por exemplo, orçamento do grupo) são consultas ou projeções derivadas. O lançamento de origem continua pertencendo à empresa.
-- Categorias, contas e demais cadastros consolidados exigem um mapeamento explícito para uma dimensão do grupo; não presumir que códigos iguais em empresas diferentes significam a mesma coisa.
+- O Thalamus 2.0 tem **um tenant só na prática**: a organização. Não há grupo econômico, consulta consolidada entre tenants nem troca de empresa ativa.
+- **Empresa** (Roboflex, Zontec...) é um cadastro interno do tenant, em Cadastros gerais. Usuários, parceiros, produtos e pessoas são comuns. Cada empresa tem no máximo uma chave do Omie, em Integração Omie; o registro que carrega a empresa vai para o Omie dela, e o que não carrega usa a empresa padrão.
+- Quais entidades levam `company_id` é decidido módulo a módulo, ao evoluí-lo. Não adicionar `company_id` por conta própria; perguntar.
+- Código novo de domínio, persistência, endpoint, fila, integração e auditoria deve carregar o contexto do tenant (`tenant_id` permanece em toda tabela). Nunca usar o tenant recebido diretamente do navegador sem validar a associação do usuário.
 
 ## Responsabilidade do agente: harmonia entre módulos
 

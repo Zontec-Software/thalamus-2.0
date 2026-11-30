@@ -37,7 +37,8 @@ O ponto (`thalamus2.0-...`) foi descartado porque atrapalha imagem Docker, pacot
 
 | Repositórios | Papel | Schema | Porta local (api / web) |
 | --- | --- | --- | --- |
-| `thalamus2-core-api` e `thalamus2-core-web` | `-api`: login, usuário mestre, empresas, grupos econômicos, perfis, permissões, cofre Omie; valida a sessão para os outros backends. `-web`: casca com login, home, menu, troca de empresa, usuários e perfis, empresas e integração Omie; carrega os módulos | `t2_core` | 8000 / 5170 |
+| `thalamus2-core-api` e `thalamus2-core-web` | `-api`: login, usuário mestre, organização (o tenant), perfis e permissões; valida a sessão para os outros backends. `-web`: casca com login, home, menu, usuários e perfis e Plataforma do mestre; carrega os módulos | `t2_core` | 8000 / 5170 |
+| `thalamus2-administracao-api` e `thalamus2-administracao-web` | Empresas (Roboflex, Zontec), chaves do Omie (uma por empresa), domínio Google e Cadastros gerais | `t2_administracao` | 8005 / 5175 |
 | `thalamus2-pessoas-api` e `thalamus2-pessoas-web` | Setores, cargos, posições, colaboradores, vagas, candidatos, admissão, desligamento | `t2_pessoas` | 8001 / 5171 |
 | `thalamus2-comercial-api` e `thalamus2-comercial-web` | Parceiros (clientes, fornecedores, transportadoras) e CRM (oportunidades, funil, agenda, propostas) | `t2_comercial` | 8002 / 5172 |
 | `thalamus2-engenharia-api` e `thalamus2-engenharia-web` | Produtos, classes, estruturas, ciclo de vida e dados fiscais do item | `t2_engenharia` | 8003 / 5173 |
@@ -103,13 +104,13 @@ Quando Suprimentos for oficializado, ele lê Fornecedores pela API do Comercial 
 - O oficial sobe com banco vazio. `php artisan core:install-master` cria o mestre; o mestre cadastra a empresa e o Admin. O restante entra pela tela.
 - Não há seed de demonstração no oficial nem `localStorage` como fonte de dado.
 - Toda tela tem estado vazio com o botão para cadastrar o primeiro item.
-- A API do Omie é chamada pela API do módulo dono do dado, com a chave do cofre do core. Enquanto a chamada real não existe, a tela diz que a sincronização está pendente; não finge sucesso.
+- A API do Omie é chamada pela API do módulo dono do dado, com a chave da empresa, lida no módulo Administração (`thalamus2-administracao-api`). Enquanto a chamada real não existe, a tela diz que a sincronização está pendente; não finge sucesso.
 
 ## Mockup, homologação e produção
 
 O mockup é o protótipo: a regra e a tela nascem e são revisadas aqui, com dados de demonstração. O oficial roda em dois ambientes com o mesmo código: a **homologação**, onde o usuário testa com banco real, e a **produção**, a publicação para uso da empresa. O oficial tem as **mesmas telas** do mockup. A diferença entre os dois se limita ao que um sistema real exige:
 
-- login, sessão e troca de empresa (core);
+- login e sessão (core);
 - permissões vindas do perfil, validadas na API, nunca só na tela;
 - persistência na API do módulo, no lugar de `localStorage`;
 - campos que só existem no real (por exemplo, senha inicial da conta).
@@ -128,9 +129,13 @@ O catálogo de funcionalidades do core (`FunctionalityCatalog.php`) é o mesmo d
 5a. Guias por tela (`src/tour/steps.ts` do mockup) seguem o mesmo caminho, e estão **desligados por enquanto** (código comentado; reativar depois que o sistema estiver fechado): o motor e o gatilho ficam em `thalamus2-ui` (`tour.ts`, `TourGuide.vue`) e na casca (`src/tours.ts` do `thalamus2-core-web`); cada módulo entrega os passos no campo `tours` do manifesto, pela chave de `tourKey`. Passo cujo alvo `data-tour` não existe no oficial, ou que depende de gaveta de registro ou de módulo ainda não oficial, sai do guia oficial e a saída fica registrada no relatório da entrega.
 6. Pronto quando testes e build passam nos dois repositórios do módulo e o fluxo é feito de ponta a ponta no navegador, comparado com o mockup.
 
-### Grupo econômico no oficial
+### Um tenant só no oficial
 
-A sessão do core (`/api/internal/session` e `/api/me`) devolve `group_tenants` (empresas ativas do grupo da empresa ativa) e `economic_group`. No kernel, `CurrentSession::readableTenantIds($funcionalidadeConsolidada)` devolve essas empresas só para quem tem a funcionalidade consolidada (`crm.consultar_consolidado`, `orcamentos.consultar_consolidado`, `organizacao.consultar_consolidado`); sem ela, só a empresa ativa. Leitura de grupo é consulta derivada; a escrita continua na empresa ativa.
+Não há grupo econômico: a sessão do core (`/api/internal/session` e `/api/me`) devolve o `tenant` e nada mais. O kernel não tem `groupPeers` nem `readableTenantIds`, e as funcionalidades `*.consultar_consolidado` saíram do catálogo.
+
+A **empresa** (Roboflex, Zontec) é cadastro do módulo Administração. Cada empresa tem no máximo uma chave do Omie; `OmieClient::forSession(?int $companyId)` pede a chave a `GET /api/internal/omie?company_id=` do `thalamus2-administracao-api`. O registro que carrega a empresa vai para o Omie dela; o que não carrega usa a empresa padrão. Quais entidades levam `company_id` é decidido módulo a módulo; até lá todas usam a padrão.
+
+Com a mudança, o banco de homologação deve ser descartado e recriado (`php artisan migrate:fresh` em cada API, depois `core:install-master`): não há migração dos dados de grupo.
 
 ## Verificação por repositório
 

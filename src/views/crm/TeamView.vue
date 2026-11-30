@@ -12,7 +12,7 @@ import EffortWeekCard from './EffortWeekCard.vue'
 import { useCrmScope } from './shared'
 
 const store = useErpStore()
-const { tenantIds, tenantName, grouped } = useCrmScope()
+const { tenantIds, tenantName } = useCrmScope()
 const tab = ref<'week' | 'review' | 'portfolio' | 'rules'>('week')
 const weeks = recentWeeks(8)
 const weekStart = ref(weeks[0].start)
@@ -86,11 +86,10 @@ const linkable = computed(() => store.state.users.filter(entry => !entry.platfor
   <template v-if="tab === 'week'">
     <article class="card flush">
       <table class="dense">
-        <thead><tr><th>Vendedor</th><th v-if="grouped">Empresa</th><th>Perfil</th><th>Placar</th><th>Semana</th><th>Conferência</th><th></th></tr></thead>
+        <thead><tr><th>Vendedor</th><th>Perfil</th><th>Placar</th><th>Semana</th><th>Conferência</th><th></th></tr></thead>
         <tbody>
           <tr v-for="entry in rows" :key="entry.link.id" class="clickable" @click="selected = selected === entry.link.id ? '' : entry.link.id">
             <td><span class="cell-main">{{ store.userName(entry.link.userId) }}</span><span class="cell-sub">{{ entry.link.team ? 'Equipe comercial' : 'Canal externo' }}</span></td>
-            <td v-if="grouped">{{ tenantName(entry.link.tenantId) }}</td>
             <td>{{ EFFORT_PROFILES[entry.link.profile] }}</td>
             <td>{{ entry.snapshot.score === null ? '—' : `${entry.snapshot.score} de 4` }}</td>
             <td><StatusBadge :value="entry.snapshot.score === null ? 'Sem registro' : entry.snapshot.green ? 'Semana verde' : 'Abaixo da régua'" :tone="entry.snapshot.score === null ? 'neutral' : entry.snapshot.green ? 'success' : 'warning'" /></td>

@@ -321,14 +321,23 @@ export interface Tenant {
   state?: string
   city: string
   status: 'Ativa' | 'Inativa'
-  groupId?: string
 }
 
-/** Relação entre empresas. Não mistura pedidos, estoque nem orçamento operacional. */
-export interface EconomicGroup {
+/**
+ * Empresa do cadastro interno (por exemplo Roboflex e Zontec). Não é tenant: os dados continuam num só tenant
+ * e a empresa só entra onde o registro precisa dela, como a escolha da conta Omie que recebe o documento.
+ */
+export interface Company {
   id: string
-  name: string
-  description: string
+  tenantId: string
+  legalName: string
+  tradeName: string
+  document: string
+  state?: string
+  city: string
+  status: 'Ativa' | 'Inativa'
+  /** Empresa usada quando o registro não informa a empresa. Exatamente uma entre as ativas. */
+  isDefault: boolean
 }
 
 /** Domínio Google da empresa. O segredo de administrador fica no cofre, nunca aqui. */
@@ -358,8 +367,11 @@ export interface DirectoryAccount {
 }
 
 /** Vínculo da empresa com uma conta Omie. O segredo não é persistido no navegador. */
+/** Uma chave do Omie por empresa. Quem decide para qual Omie um documento vai é a empresa dele. */
 export interface OmieConnection {
+  id: string
   tenantId: string
+  companyId: string
   appKey: string
   secretDefined: boolean
   status: 'Não configurada' | 'Simulada'
@@ -1039,29 +1051,6 @@ export interface Employment {
 }
 
 /** Ligação confirmada por uma pessoa, entre dois cadastros. CPF ou e-mail só sugerem. */
-export interface IdentityLink {
-  id: string
-  leftPersonId: string
-  rightPersonId: string
-  status: 'Sugerido' | 'Confirmado' | 'Recusado'
-  basis: string
-  actor?: string
-  at: string
-}
-
-/** Participação no projeto da outra empresa. Só o mínimo profissional. */
-export interface ProjectParticipation {
-  id: string
-  projectId: string
-  hostTenantId: string
-  personId: string
-  sourceTenantId: string
-  displayName: string
-  jobTitle: string
-  contact: string
-  role: string
-}
-
 export type PartnerRoleName = 'Cliente' | 'Fornecedor' | 'Transportadora'
 export type PartnerRoleStatus = 'Em cadastro' | 'Ativo' | 'Inativo'
 export type AddressPurpose = 'Sede' | 'Cobrança' | 'Entrega' | 'Correspondência' | 'Pedido' | 'Recebimento' | 'Faturamento'

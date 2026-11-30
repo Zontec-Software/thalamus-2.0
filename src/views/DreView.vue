@@ -10,7 +10,7 @@ import { useErpStore } from '../stores/erp'
 import { fmtCurrency } from '../utils/format'
 
 const store = useErpStore()
-const { year, fromMonth, toMonth, scope, groupView, tenantIds, scopeLabel } = usePeriodScope()
+const { year, fromMonth, toMonth, tenantIds, scopeLabel } = usePeriodScope()
 const period = computed(() => ({ year: year.value, fromMonth: fromMonth.value, toMonth: toMonth.value }))
 const statement = computed(() => dreStatement(store.state, tenantIds.value, period.value))
 const snapshot = computed(() => financeSnapshot(store.state, tenantIds.value, year.value, fromMonth.value, toMonth.value))
@@ -23,7 +23,7 @@ const resultLines = computed(() => statement.value.lines.filter(entry => entry.i
 const investment = computed(() => line('capex'))
 const reading = computed(() => {
   const top = snapshot.value.centers[0]
-  return dreReading(statement.value.lines, period.value, top ? { ...top, company: groupView.value ? top.company : undefined } : undefined)
+  return dreReading(statement.value.lines, period.value, top ? { ...top, company: undefined } : undefined)
 })
 const waitingRevenue = computed(() => line('rob').realized === 0 && line('custos').realized > 0)
 const money = (value: number) => value === 0 ? '—' : fmtCurrency(value)
@@ -58,7 +58,7 @@ function rowClass(entry: DreLine) {
       <h2>DRE · {{ when }}</h2>
       <p class="cell-sub">{{ scopeLabel }}. O investimento fica separado e não entra no lucro.</p>
     </div>
-    <PeriodScopeBar v-model:year="year" v-model:from="fromMonth" v-model:to="toMonth" v-model:scope="scope" />
+    <PeriodScopeBar v-model:year="year" v-model:from="fromMonth" v-model:to="toMonth" />
   </div>
 
   <section class="metrics cols-3 dre-metrics" data-tour="dre-cards">
@@ -103,7 +103,7 @@ function rowClass(entry: DreLine) {
         <thead><tr><th>Setor</th><th class="num">Pago</th><th class="num">Parte</th></tr></thead>
         <tbody>
           <tr v-for="center in snapshot.centers" :key="`${center.tenantId}-${center.code}`">
-            <td>{{ center.name }}<span v-if="groupView" class="cell-sub">{{ center.company }}</span></td>
+            <td>{{ center.name }}</td>
             <td class="num">{{ fmtCurrency(center.amount) }}</td>
             <td class="num">{{ center.share.toLocaleString('pt-BR', { maximumFractionDigits: 1 }) }}%</td>
           </tr>

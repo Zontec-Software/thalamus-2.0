@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { CheckCircle2, CloudDownload, RotateCcw, TriangleAlert } from 'lucide-vue-next'
 import MetricCard from '../components/MetricCard.vue'
 import StatusBadge from '../components/StatusBadge.vue'
@@ -18,7 +18,23 @@ const filter = ref<'todos' | 'erro' | 'pendente' | 'ignorado'>('todos')
 const logs = computed(() => store.state.syncLogs.filter(log => filter.value === 'todos' || log.status === filter.value))
 type SourceValue = OmieEntitySource['source']
 type DirectionValue = OmieEntitySource['direction']
-const connection = computed(() => store.state.omieConnections.find(entry => entry.tenantId === ui.activeTenantId))
+const companies = computed(() => store.state.companies.filter(entry => entry.tenantId === ui.activeTenantId))
+const connections = computed(() => store.state.omieConnections.filter(entry => entry.tenantId === ui.activeTenantId))
+const anyConnected = computed(() => connections.value.some(entry => entry.status === 'Simulada'))
+const canKeys = computed(() => store.can('integracao.chave.gerir'))
+const freeCompanies = computed(() => companies.value.filter(entry => entry.status === 'Ativa' && !connections.value.some(connection => connection.companyId === entry.id)))
+const key = reactive({ open: false, id: '', companyId: '', appKey: '', accountLabel: '', secret: '' })
+const maskKey = (value: string) => value.length > 6 ? `${value.slice(0, 3)}••••${value.slice(-3)}` : value ? '••••' : '—'
+function editKey(id?: string) {
+  const current = connections.value.find(entry => entry.id === id)
+  Object.assign(key, { open: true, id: current?.id ?? '', companyId: current?.companyId ?? freeCompanies.value[0]?.id ?? '', appKey: current?.appKey ?? '', accountLabel: current?.accountLabel ?? '', secret: '' })
+}
+function saveKey() {
+  if (store.saveOmieKey({ id: key.id || undefined, companyId: key.companyId, appKey: key.appKey, accountLabel: key.accountLabel, secretProvided: key.secret.length > 0 })) {
+    key.open = false
+    key.secret = ''
+  }
+}
 const canDecide = computed(() => store.can('integracao.fonte.decidir'))
 const sourceOf = (entity: OmieEntity) => store.state.omieSources.find(entry => entry.tenantId === ui.activeTenantId && entry.entity === entity)
 function decide(entity: OmieEntity, source: SourceValue, direction?: DirectionValue) {
@@ -74,10 +90,52 @@ function reset() {
     <p v-if="!logs.length" class="empty-note">Nenhuma transação neste filtro.</p>
   </article>
 
+  <article class="card flush" data-tour="integration-keys">
+    <div class="section-head">
+      <div><h2>Chaves do Omie por empresa</h2><p>Cada empresa tem a sua conta no Omie. O registro que carrega a empresa vai para a chave dela; o que não carrega usa a empresa padrão. O segredo é aceito e descartado: o navegador só guarda que ele foi informado. A chamada real ao Omie continua simulada.</p></div>
+      <button v-if="canKeys" class="button small" :disabled="!freeCompanies.length" :title="freeCompanies.length ? '' : 'Todas as empresas ativas já têm chave'" @click="editKey()">Nova chave</button>
+    </div>
+    <div v-if="key.open" class="inline-form">
+      <div class="form-grid">
+        <div class="field"><label>Empresa</label>
+          <select v-model="key.companyId" class="filter" :disabled="!!key.id">
+            <option v-for="company in (key.id ? companies : freeCompanies)" :key="company.id" :value="company.id">{{ company.tradeName }}</option>
+          </select>
+        </div>
+        <div class="field"><label>Chave da aplicação</label><input v-model="key.appKey" class="filter" autocomplete="off" /></div>
+        <div class="field"><label>Nome da conta</label><input v-model="key.accountLabel" class="filter" /></div>
+        <div class="field"><label>Segredo</label><input v-model="key.secret" class="filter" type="password" autocomplete="new-password" placeholder="Informe para marcar como definido" /></div>
+      </div>
+      <div class="filter-row"><button class="button" :disabled="!key.companyId || !key.appKey.trim()" @click="saveKey">Salvar chave</button><button class="button secondary" @click="key.open = false">Cancelar</button></div>
+    </div>
+    <table>
+      <thead><tr><th>Empresa</th><th>Conta</th><th>Chave</th><th>Segredo</th><th>Situação</th><th></th></tr></thead>
+      <tbody>
+        <tr v-for="company in companies" :key="company.id">
+          <template v-for="connection in [connections.find(entry => entry.companyId === company.id)]" :key="connection?.id ?? company.id">
+            <td><span class="cell-main">{{ company.tradeName }}</span><span class="cell-sub">{{ company.document }}<template v-if="company.isDefault"> · padrão</template></span></td>
+            <td>{{ connection?.accountLabel || '—' }}</td>
+            <td><span class="code">{{ connection ? maskKey(connection.appKey) : '—' }}</span></td>
+            <td>{{ connection ? (connection.secretDefined ? 'definido' : 'ausente') : '—' }}</td>
+            <td><StatusBadge :value="connection?.status ?? 'Não configurada'" /></td>
+            <td>
+              <div v-if="canKeys" class="filter-row">
+                <button v-if="connection" class="button secondary small" @click="editKey(connection.id)">Editar</button>
+                <button v-else-if="company.status === 'Ativa'" class="button secondary small" @click="editKey(); key.companyId = company.id">Cadastrar chave</button>
+                <button v-if="connection" class="button secondary small" @click="store.removeOmieKey(connection.id)">Remover</button>
+              </div>
+            </td>
+          </template>
+        </tr>
+      </tbody>
+    </table>
+    <p v-if="!companies.length" class="empty-note">Cadastre as empresas em Cadastros gerais antes das chaves.</p>
+    <p v-if="!canKeys" class="empty-note">Seu perfil consulta. As chaves são de quem tem "Gerir chaves do Omie".</p>
+  </article>
   <article class="card flush" data-tour="integration-sources">
     <div class="section-head">
-      <div><h2>Fonte oficial por entidade</h2><p>{{ connection?.status === 'Não configurada' || !connection ? 'Empresa sem Omie: tudo fica só no Thalamus.' : 'Pendente desliga a sincronização daquela entidade até alguém decidir.' }}</p></div>
-      <StatusBadge :value="connection?.status ?? 'Não configurada'" />
+      <div><h2>Fonte oficial por entidade</h2><p>{{ anyConnected ? 'A fonte vale para todas as empresas. Pendente desliga a sincronização daquela entidade até alguém decidir.' : 'Nenhuma empresa com chave Omie: tudo fica só no Thalamus.' }}</p></div>
+      <StatusBadge :value="anyConnected ? 'Simulada' : 'Não configurada'" />
     </div>
     <table>
       <thead><tr><th>Entidade</th><th>Fonte</th><th>Sentido</th><th>Decidido por</th></tr></thead>

@@ -119,7 +119,7 @@ export const PAGE_TOURS: Record<string, TourStep[]> = {
   ],
   '/pessoas': [
     t('people-areas', 'Cinco abas', 'Colaboradores, Admissão e Desligamento cuidam das pessoas. Organograma e Cargos cuidam da estrutura. A pessoa ocupa uma posição. O cargo é o dessa vaga.'),
-    t('record-list', 'Quem trabalha aqui', 'Os filtros mostram quem está sem posição, em desligamento ou com a conta bloqueada. Outras empresas do grupo abre o diretório: dali a pessoa entra num projeto, recebe acesso ou é contratada aqui também.', 'close'),
+    t('record-list', 'Quem trabalha aqui', 'Os filtros mostram quem está sem posição, em desligamento ou com a conta bloqueada.', 'close'),
     t('new-record', 'Nova pessoa', 'Nome, setor, uma vaga que já existe, turno e o perfil da Gestão de acesso. O cargo é o dessa vaga. O resto da ficha vem depois. O PIN do tablet é gerado e não fica à mostra.', 'close'),
     t('org-chart', 'Organograma', 'À esquerda, os setores. Cada vaga já tem um cargo, mesmo vazia. A pessoa ocupa a vaga. A chefia é outra vaga e pode ficar em outro setor. Editar muda o cargo, o setor, a chefia e os lugares. Remover tira a vaga livre.', 'close'),
     t('person-file', 'Dados pessoais', 'A foto fica no topo. Sem arquivo, aparecem as iniciais. O resto é uma página só, por seções, com um botão de salvar. Documento, endereço, família e saúde aparecem só para o RH e para a própria pessoa.'),
@@ -206,7 +206,7 @@ export const PAGE_TOURS: Record<string, TourStep[]> = {
   ],
   '/orcamentos': [
     t('budget-tabs', 'Quatro abas, na ordem do trabalho', 'Visão geral acompanha. Ações decide. Categorias define o valor, o responsável e os setores. Planejamento monta o ano. O guia passa por uma de cada vez.', 'close'),
-    t('period-scope', 'Período e empresa', 'Escolha o ano e o intervalo de meses. Quem tem a consulta consolidada também escolhe a empresa do grupo ou a soma do grupo, só para leitura.', 'close'),
+    t('period-scope', 'Período e empresa', 'Escolha o ano e o intervalo de meses.', 'close'),
     t('record-list', 'Visão geral', 'Custo, despesa e investimento no período: orçado, realizado, previsão, desvio e uso, com a cor da situação. Financeiro e Admin veem todas as contas, inclusive sem movimento. Os demais veem só as categorias em que são o responsável. Clique numa conta para ver o valor e o percentual de cada setor utilizador. Clique num setor para filtrar as origens, da maior para a menor.', 'close'),
     t('budget-detail', 'A ficha da conta', 'O realizado é a nota do Omie. A linha diz a compra, o projeto ou a ordem. Sem esse vínculo, a ação aparece para o setor executor.', 'budget'),
     t('budget-actions', 'Ações', 'Sem categoria fica com o Financeiro. Sem vínculo fica com o executor da categoria. Saldo excedido fica com o responsável da conta.', 'close'),
@@ -218,7 +218,7 @@ export const PAGE_TOURS: Record<string, TourStep[]> = {
     t('budget-seasonality', 'Sazonalidade em um clique', 'No Mensal, este botão reparte o ano de cada conta pelo peso de cada mês no realizado do ano anterior. Conta sem base fica como está.', 'close'),
   ],
   '/dre': [
-    t('period-scope', 'Período e empresa', 'Ano, mês inicial e mês final. Quem tem a consulta consolidada escolhe também a empresa do grupo ou a soma do grupo.', 'close'),
+    t('period-scope', 'Período e empresa', 'Ano, mês inicial e mês final.', 'close'),
     t('dre-cards', 'Realizado em destaque', 'O número grande é o realizado, na cor da situação. O orçado fica em cima, como referência, com o percentual atingido.', 'close'),
     t('dre-statement', 'O demonstrativo', 'Receita, custos, EBITDA e lucro do período, orçado e realizado. O investimento fica separado e não entra no lucro.', 'close'),
     t('dre-reading', 'Leitura do período', 'As frases saem dos mesmos números da tabela: meta de receita, consumo de custos, EBITDA e o setor que mais gastou.', 'close'),
@@ -266,11 +266,10 @@ export const PAGE_TOURS: Record<string, TourStep[]> = {
     t('kpi-grid', 'Indicadores de gestão', 'Entrega no prazo, lead time, refugo e compras atrasadas saem dos registros operacionais. O orçamento consumido soma somente pagamentos confirmados pelo Omie.'),
   ],
   '/plataforma': [
-    t('platform-intro', 'Usuário mestre', 'Esta tela fica fora das empresas. Cadastre o tenant, o grupo econômico e o primeiro administrador. A empresa nasce só com o perfil Admin.'),
-    t('platform-omie', 'Vínculo Omie', 'A chave identifica a conta. O segredo é informado e descartado. A sincronização continua simulada até o Core existir.'),
+    t('platform-intro', 'Usuário mestre', 'Esta tela fica fora das empresas. Abra o tenant e o primeiro administrador. O tenant nasce com a empresa padrão e o perfil Admin; as demais empresas e as chaves do Omie são cadastradas dentro dele.'),
   ],
   '/organizacao': [
-    t('permissions', 'Perfis por funcionalidade', 'Crie perfis reutilizáveis e marque ações de negócio, como gerir orçamento ou liberar saldo. Atribua vários perfis a uma pessoa; as permissões se somam. No topo, a empresa ou o grupo mostram onde a conta entra. A soma não edita.'),
+    t('permissions', 'Perfis por funcionalidade', 'Crie perfis reutilizáveis e marque ações de negócio, como gerir orçamento ou liberar saldo. Atribua vários perfis a uma pessoa; as permissões se somam.'),
   ],
   '/revisoes': [
     t('record-list', 'Versões aguardando decisão', 'Estrutura e roteiro mudam por versão. Cada linha mostra quem elaborou e o checklist. Quem elaborou não libera: a decisão é de outra pessoa, e rejeitar exige motivo.'),
@@ -300,10 +299,11 @@ export const PAGE_TOURS: Record<string, TourStep[]> = {
   ],
   '/cadastros': [
     t('record-list', 'Listas compartilhadas', 'Origens, motivos, unidades, moedas e condições de pagamento usados pelos módulos. Inativar tira da escolha sem apagar o histórico.'),
-    t('new-record', 'Nova opção', 'Código e descrição não se repetem no mesmo tipo.'),
+    t('new-record', 'Nova opção', 'Código e descrição não se repetem no mesmo tipo. Na aba Empresas, cadastre Roboflex, Zontec e as demais: uma é a padrão e recebe o que não tem empresa.'),
   ],
   '/integracao': [
     t('sync-table', 'Histórico de integração', 'Cada troca com o Omie fica registrada com direção, resultado e mensagem. Falhas podem ser reprocessadas após a correção. Ignorado é o que não foi enviado porque a empresa não usa o Omie ou a fonte está pendente.'),
+    t('integration-keys', 'Uma chave por empresa', 'Cada empresa tem a sua conta Omie. Vincule a chave e o segredo à empresa: a proposta, o pedido e os demais registros dela seguem para o Omie dessa empresa. O segredo é informado e descartado. Empresa sem chave fica só no Thalamus.'),
     t('integration-sources', 'Fonte oficial por entidade', 'Para cada entidade, decida se a fonte é o Thalamus ou o Omie e o sentido da troca. Pendente desliga a sincronização daquela entidade até alguém decidir.'),
     t('integration-rules', 'Quem é dono de cada dado', 'O Thalamus planeja categorias e previsões. O Omie é a fonte do pagamento, do estorno, da nota e dos dados fiscais.'),
   ],

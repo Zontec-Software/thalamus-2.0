@@ -74,7 +74,7 @@ Repositórios `thalamus2-pessoas-api` (schema `t2_pessoas`) e `thalamus2-pessoas
 11. Desligamento: um em andamento por pessoa, data efetiva e motivo obrigatórios. O item de acesso só conclui pela revogação. A confirmação final só depois dos demais obrigatórios. Concluir encerra o vínculo e a vigência na data efetiva. Revogação com segredo no texto é recusada; a referência do cofre é aceita.
 12. Ficha: quem não tem `pessoas.dados_sensiveis.consultar` recebe a visão profissional e não pode gravar campo sensível (403). Sexo, gênero, estado civil, escolaridade, categoria da CNH, UF, cor ou raça, PCD, camisa, calçado, parentesco, nível da formação e tipo de conta saem de listas fechadas; vazio é permitido. A data de admissão do vínculo ativo pode ser alterada. O CEP é consultado no navegador (ViaCEP) e preenche logradouro, bairro, cidade e UF; a API só grava o endereço. `GET /api/me` também devolve `person_id` e `missing` (nascimento, sexo, CPF, celular e endereço). Sem `pessoas.estrutura.gerir` e sem `pessoas.dados_sensiveis.consultar`, a própria pessoa lê e grava só Dados pessoais e Saúde; o restante da ficha não sai na resposta e outra pessoa dá 403.
 13. Foto: imagem em data URL, até 439 KB.
-14. Diretório do grupo: só as empresas do grupo da sessão (`groupPeers`). Contratar aqui também exige setor e tipo de contrato, cria outro cadastro nesta empresa com a mesma conta e liga os dois por confirmação.
+14. Não há diretório de grupo nem vínculo entre empresas: `group-directory`, `identity_links` e "Contratar aqui também" deixaram de existir.
 15. Toda mudança grava auditoria no schema do módulo.
 
 ## Entrega no sistema oficial
@@ -83,4 +83,4 @@ Situação em 05/11/2026: telas copiadas do mockup em `thalamus2-pessoas-web/src
 
 A conta Google (Admin SDK) é real no oficial: a efetivação cria a conta, com a senha temporária mostrada uma única vez, e o desligamento a suspende; a falha do Google fica registrada sem desfazer o desligamento. O aviso de pendências de diretório nas listas (`DirectoryAlert`) ainda não foi copiado. Fica de fora no oficial, por decisão: Participar de um projeto e PIN do tablet. Os guias por tela estão portados e desligados por enquanto (passos comentados em `tours` de `web/src/module.ts`), sem os que dependem de gaveta de registro. O "O que ela vê" da aba Acesso lista módulos, sem as áreas do shell. Não há visão "financeira" separada: quem consulta dados sensíveis vê a ficha completa e os demais, a profissional.
 
-Pendências no core: uma funcionalidade de leitura consolidada de Pessoas no grupo (hoje o diretório usa os `groupPeers` da sessão) e um endpoint da navegação para a aba Acesso mostrar as áreas.
+Pendência no core: um endpoint da navegação para a aba Acesso mostrar as áreas.

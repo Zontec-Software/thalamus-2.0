@@ -801,13 +801,6 @@ export function viewerCategoryScope(state: ErpState, tenantId: string, userId: s
   return { limited: true, categoryIds }
 }
 
-/* ---------- Planejamento de grupo: a meta é combinada, mas cada empresa grava o próprio orçamento ---------- */
-
-/** Empresas ativas do grupo. O orçamento nunca é gravado no grupo — cada empresa grava o seu. */
-export function groupTenants(state: ErpState, groupId: string) {
-  return state.tenants.filter(entry => entry.groupId === groupId && entry.status === 'Ativa')
-}
-
 export interface FinanceSlice { budget: number; realized: number; forecast: number }
 
 export interface FinanceCenterUse {
@@ -927,40 +920,6 @@ export function financeSnapshot(state: ErpState, tenantIds: string[], year: stri
     lines.push(`O maior gasto pago está em ${top.name}${where}: ${money(top.amount)}, ${pct(top.share)} do realizado pago.`)
   } else lines.push('Nenhum pagamento do período está num setor utilizador.')
   return { year, fromMonth, toMonth, receita, deducoes, liquida, custos, despesas, resultado, margem, usoGasto, realizedPaid, centers, lines }
-}
-
-/** Realizado do ano anterior somado das empresas do grupo, só para calcular o % — nunca a fonte do dado. */
-export function groupPriorYearRealized(state: ErpState, groupId: string, year: string, nature: BudgetCategoryNature = 'Receita') {
-  const priorYear = String(Number(year) - 1)
-  return round2(groupTenants(state, groupId).reduce((sum, tenant) => {
-    const leaves = state.budgetCategories.filter(category => category.tenantId === tenant.id && natureOf(category) === nature && isBudgetLeaf(state, category.id))
-    return sum + leaves.reduce((total, leaf) => total + realizedOfYear(state, leaf.id, priorYear), 0)
-  }, 0))
-}
-
-/** O % combinado no grupo é levado a cada empresa, que aplica sobre a própria base e grava o próprio orçamento. */
-export function applyGroupGrowth(state: ErpState, groupId: string, year: string, growthPct: number, reason: string, actor: string, role: Role) {
-  assertPlanner(role, 'planeja o orçamento do grupo')
-  const tenants = groupTenants(state, groupId)
-  if (!tenants.length) throw new DomainError('O grupo não tem empresas ativas')
-  const note = reason.trim() || `Planejamento de grupo: ${growthPct}% sobre o realizado do ano anterior`
-  const perTenant = tenants.map(tenant => {
-    const categoryIds = state.budgetCategories
-      .filter(category => category.tenantId === tenant.id && category.status !== 'Inativa' && isBudgetLeaf(state, category.id))
-      .map(category => category.id)
-    return { tenantId: tenant.id, applied: categoryIds.length ? applyGrowthToCategories(state, tenant.id, categoryIds, year, growthPct, note, actor, role) : [] }
-  })
-  log(state, 'Orçamentos', actor, `Planejamento de grupo aplicado a ${tenants.length} empresa(s): ${growthPct}%`, undefined, groupId)
-  return perTenant
-}
-
-/** Meta de faturamento do grupo: % sobre a Receita consolidada do ano anterior, aplicado a cada empresa sobre a própria base. */
-export function applyGroupRevenueTarget(state: ErpState, groupId: string, year: string, targetRevenue: number, reason: string, actor: string, role: Role) {
-  const base = groupPriorYearRealized(state, groupId, year, 'Receita')
-  const growthPct = growthForTarget(base, targetRevenue)
-  if (growthPct === null) throw new DomainError('Sem realizado de Receita do grupo no ano anterior ou meta inválida')
-  const perTenant = applyGroupGrowth(state, groupId, year, growthPct, reason || `Meta de faturamento do grupo ${year}: ${money(targetRevenue)}`, actor, role)
-  return { growthPct, base, perTenant }
 }
 
 /* ---------- Alertas ---------- */

@@ -1,5 +1,5 @@
 import type {
-  AccessProfile, AccessRevocation, Asset, Assignment, Budget, BudgetAlert, BudgetCategory, BudgetEntry, BudgetException, BudgetGroupDef, BudgetSimulation, BusinessPartner, Candidate, CandidateBriefing, Customer, Demand, Downtime, EconomicGroup, Employment, EngineeringChange, FiscalRule, FlowEvent, FlowStage, Functionality, IdentityLink, Interview, Item, ItemClass, ItemModel, JobCatalog, JobLevel, JobOpening, JobPosition, WorkShift, Offboarding, OmieConnection, PeopleChecklist, PerformanceReview, Person, Application, ProjectParticipation, SelectionReview,
+  AccessProfile, AccessRevocation, Asset, Assignment, Budget, BudgetAlert, BudgetCategory, BudgetEntry, BudgetException, BudgetGroupDef, BudgetSimulation, BusinessPartner, Candidate, CandidateBriefing, Customer, Demand, Downtime, Company, Employment, EngineeringChange, FiscalRule, FlowEvent, FlowStage, Functionality, Interview, Item, ItemClass, ItemModel, JobCatalog, JobLevel, JobOpening, JobPosition, WorkShift, Offboarding, OmieConnection, PeopleChecklist, PerformanceReview, Person, Application, SelectionReview,
   MachineState, MaintenanceOrder, NonConformity, Opportunity, OpMaterial, Operation, PriceTable, ProductRevision, ProductionOrder, Project, SalesGoal,
   OmieCategory, OmiePayment, Proposal, PurchaseOrder, Requisition, RequisitionStatus, Resource, SalesOrder, SalesOrderStatus, Sector, ServiceCatalogItem,
   ShopAlert, StockMovement, SupplierHomologation, SyncLog, TechnicalServiceOrder, Tenant, User, UserProfileAssignment,
@@ -33,8 +33,6 @@ export interface ErpState {
   jobs: JobCatalog[]
   jobLevels: JobLevel[]
   shifts: WorkShift[]
-  identityLinks: IdentityLink[]
-  projectParticipations: ProjectParticipation[]
   sectors: Sector[]
   positions: JobPosition[]
   partners: BusinessPartner[]
@@ -80,7 +78,7 @@ export interface ErpState {
   /** Catálogo de ações protegidas, empresas, perfis e vínculos no mockup. */
   functionalities: Functionality[]
   tenants: Tenant[]
-  economicGroups: EconomicGroup[]
+  companies: Company[]
   omieConnections: OmieConnection[]
   accessProfiles: AccessProfile[]
   userProfileAssignments: UserProfileAssignment[]
@@ -110,9 +108,24 @@ const SYNC_ENTITY: Record<string, OmieEntity> = {
  * Motivo para não sincronizar: empresa sem Omie ou entidade sem fonte oficial decidida.
  * Sem motivo, a sincronização segue. O Thalamus funciona sem o Omie.
  */
-export function omieBlock(state: Pick<ErpState, 'omieConnections' | 'omieSources'>, entity: string, tenantId = DEFAULT_TENANT): string | undefined {
-  const connection = state.omieConnections.find(entry => entry.tenantId === tenantId)
-  if (!connection || connection.status === 'Não configurada') return 'Empresa sem Omie: o registro fica só no Thalamus'
+/** Empresa que recebe o registro: a informada ou, sem ela, a padrão do tenant. */
+export function companyOf(state: Pick<ErpState, 'companies'>, tenantId = DEFAULT_TENANT, companyId?: string): Company | undefined {
+  if (companyId) return state.companies.find(entry => entry.tenantId === tenantId && entry.id === companyId)
+  return state.companies.find(entry => entry.tenantId === tenantId && entry.isDefault && entry.status === 'Ativa')
+}
+
+/** Conexão Omie da empresa do registro. É ela que decide para qual conta Omie o documento vai. */
+export function omieConnectionFor(state: Pick<ErpState, 'companies' | 'omieConnections'>, tenantId = DEFAULT_TENANT, companyId?: string): OmieConnection | undefined {
+  const company = companyOf(state, tenantId, companyId)
+  return company ? state.omieConnections.find(entry => entry.tenantId === tenantId && entry.companyId === company.id) : undefined
+}
+
+export function omieBlock(state: Pick<ErpState, 'companies' | 'omieConnections' | 'omieSources'>, entity: string, tenantId = DEFAULT_TENANT, companyId?: string): string | undefined {
+  const company = companyOf(state, tenantId, companyId)
+  if (!company) return 'Empresa não cadastrada: o registro fica só no Thalamus'
+  if (company.status === 'Inativa') return `${company.tradeName} está inativa: o registro fica só no Thalamus`
+  const connection = omieConnectionFor(state, tenantId, company.id)
+  if (!connection || connection.status === 'Não configurada') return `${company.tradeName} sem Omie: o registro fica só no Thalamus`
   const mapped = SYNC_ENTITY[entity]
   if (!mapped) return undefined
   const source = state.omieSources.find(entry => entry.tenantId === tenantId && entry.entity === mapped)
@@ -210,8 +223,8 @@ export function log(state: ErpState, module: string, actor: string, text: string
   if (state.events.length > 400) state.events.length = 400
 }
 
-export function addSyncLog(state: ErpState, entry: Omit<SyncLog, 'id' | 'at'>, tenantId = DEFAULT_TENANT): SyncLog {
-  const blocked = entry.status === 'erro' ? undefined : omieBlock(state, entry.entity, tenantId)
+export function addSyncLog(state: ErpState, entry: Omit<SyncLog, 'id' | 'at'>, tenantId = DEFAULT_TENANT, companyId?: string): SyncLog {
+  const blocked = entry.status === 'erro' ? undefined : omieBlock(state, entry.entity, tenantId, companyId)
   const record: SyncLog = blocked
     ? { id: nextId(state, 'SY'), at: now(), ...entry, status: 'ignorado', message: `${blocked}. ${entry.message}` }
     : { id: nextId(state, 'SY'), at: now(), ...entry }

@@ -10,7 +10,7 @@ import { crmScope, useCrmScope } from './shared'
 
 const store = useErpStore()
 const ui = useUiStore()
-const { tenantIds, tenantName, grouped, canTeam } = useCrmScope()
+const { tenantIds, tenantName, canTeam } = useCrmScope()
 
 const monthNames = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
 const label = (value: string) => `${monthNames[Number(value.slice(5, 7)) - 1]} de ${value.slice(0, 4)}`
@@ -40,7 +40,7 @@ const reconciliationStatus = computed(() => result.value.reconciliation === 'con
     <div class="section-head" style="margin-top:0">
       <div>
         <h2>{{ label(month) }}</h2>
-        <p>{{ grouped ? 'Soma das empresas do grupo' : tenantName() }}. Meta da versão aprovada, faturado por competência.</p>
+        <p>{{ tenantName() }}. Meta da versão aprovada, faturado por competência.</p>
       </div>
       <div class="filter-row">
         <select v-model="month" class="filter" aria-label="Competência"><option v-for="value in options" :key="value" :value="value">{{ label(value) }}</option></select>
@@ -74,7 +74,7 @@ const reconciliationStatus = computed(() => result.value.reconciliation === 'con
       <thead><tr><th>Nota</th><th>Emissão</th><th>Cliente</th><th>Unidade</th><th>Vendedor</th><th>Valor</th><th v-if="view === 'excluded'">Motivo</th></tr></thead>
       <tbody>
         <tr v-for="{ note, reason } in rows" :key="note.id">
-          <td><span class="cell-main code">{{ note.number }}</span><span class="cell-sub">{{ grouped ? tenantName(note.tenantId) : note.fiscalKey }}</span></td>
+          <td><span class="cell-main code">{{ note.number }}</span><span class="cell-sub">{{ note.fiscalKey }}</span></td>
           <td>{{ fmtDate(note.issuedAt) }}</td>
           <td>{{ store.partnerName(note.partnerId) }}</td>
           <td>{{ note.unit }}</td>

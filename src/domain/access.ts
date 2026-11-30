@@ -4,7 +4,7 @@ export const MODULES = [
   'Painel', 'Fluxo do pedido', 'Vendas', 'CRM', 'Produtos', 'Pessoas', 'Parceiros', 'Serviços', 'Ativos', 'Postos', 'Planejamento',
   'Ordens de produção', 'Demandas', 'Compras', 'Almoxarifado', 'Injeção', 'Montagem', 'Qualidade', 'Expedição',
   'Manutenção', 'Assistência Técnica', 'Indicadores', 'Projetos', 'Orçamentos', 'DRE', 'Organização', 'Integração Omie',
-  'Recebimento', 'Garantia', 'Locação', 'Treinamentos', 'Patrimônio', 'Cadastros gerais',
+  'Recebimento', 'Garantia', 'Locação', 'Treinamentos', 'Patrimônio', 'Cadastros gerais', 'Empresas',
 ]
 
 export const moduleFeature = (module: string): FunctionalityId => `modulo.${module.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, '_')}.consultar`
@@ -27,7 +27,6 @@ const functionality = (id: FunctionalityId, module: string, action: string, labe
 export const FUNCTIONALITIES: Functionality[] = [
   ...moduleFeatures,
   functionality('organizacao.acessos.gerir', 'Organização', 'gerir_acessos', 'Gerir acessos', 'Cria contas, perfis e atribui perfis a contas.'),
-  functionality('organizacao.consultar_consolidado', 'Organização', 'consultar_consolidado', 'Consultar acessos do grupo', 'Vê o acesso das empresas autorizadas do grupo. A soma não edita.'),
   functionality('pessoas.dados_sensiveis.consultar', 'Pessoas', 'consultar_dados_sensiveis', 'Consultar dados sensíveis', 'Vê dados pessoais, saúde, banco e documentos da pessoa.'),
   functionality('pessoas.admissao.gerir', 'Pessoas', 'gerir_admissao', 'Gerir admissão', 'Cria vagas, conduz candidatos e efetiva vínculos.'),
   functionality('pessoas.desligamento.gerir', 'Pessoas', 'gerir_desligamento', 'Gerir desligamento', 'Inicia, executa e conclui desligamentos.'),
@@ -55,8 +54,6 @@ export const FUNCTIONALITIES: Functionality[] = [
   functionality('orcamentos.excecao.vincular', 'Orçamentos', 'vincular_excecao', 'Vincular exceção ao orçamento', 'Vincula documentos sem orçamento à categoria autorizada.'),
   functionality('orcamentos.liberar_saldo', 'Orçamentos', 'liberar_saldo', 'Liberar saldo excedido', 'Decide previsão retida por saldo anual.'),
   functionality('orcamentos.alerta.reconhecer', 'Orçamentos', 'reconhecer_alerta', 'Reconhecer alerta orçamentário', 'Registra ciência de alerta de limiar.'),
-  functionality('orcamentos.consultar_consolidado', 'Orçamentos', 'consultar_consolidado', 'Consultar consolidado de grupo', 'Consulta orçamento das empresas autorizadas do grupo econômico.'),
-  functionality('crm.consultar_consolidado', 'CRM', 'consultar_consolidado', 'Consultar CRM do grupo', 'Vê oportunidades das empresas autorizadas do grupo. O lançamento continua na empresa.'),
   functionality('crm.desconto.aprovar', 'CRM', 'aprovar_desconto', 'Aprovar desconto da proposta', 'Aprova a proposta com desconto acima do limite. Quem pediu não aprova.'),
   functionality('crm.equipe.consultar', 'CRM', 'consultar_equipe', 'Consultar a equipe comercial', 'Vê a rotina, as evidências e o faturamento de todos os vendedores da equipe. Sem esta chave, o vendedor vê só o próprio.'),
   functionality('crm.evidencia.revisar', 'CRM', 'revisar_evidencia', 'Validar ou devolver evidência', 'Valida ou devolve, com motivo, a evidência de esforço do vendedor. Ninguém revisa a própria.'),
@@ -68,6 +65,7 @@ export const FUNCTIONALITIES: Functionality[] = [
   functionality('garantia.regra.aprovar', 'Garantia', 'aprovar_regra', 'Aprovar regra de garantia', 'Aprova prazo e cobertura. Sem regra aprovada, a garantia nasce pendente.'),
   functionality('patrimonio.movimentacao.aprovar', 'Patrimônio', 'aprovar_movimentacao', 'Aprovar movimentação de bem', 'Aprova transferência, manutenção e baixa. Quem pediu não aprova.'),
   functionality('integracao.fonte.decidir', 'Integração Omie', 'decidir_fonte', 'Decidir fonte oficial', 'Define, por entidade, se o Thalamus ou o Omie é a fonte e o sentido da sincronização.'),
+  functionality('integracao.chave.gerir', 'Integração Omie', 'gerir_chave', 'Gerir chaves do Omie', 'Cadastra, troca e remove a chave do Omie de cada empresa. O segredo nunca volta para a tela.'),
 
   ...MODULES.filter(module => !['Produtos', 'Orçamentos', 'Organização', 'Pessoas'].includes(module))
     .map(module => functionality(`modulo.${module.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, '_')}.gerir`, module, 'gerir', `Gerir ${module}`, `Mantém registros e decisões do módulo ${module}.`)),
@@ -103,8 +101,8 @@ const roleDetailedGrants: Partial<Record<Role, FunctionalityId[]>> = {
     productFeature('ciclo.gerir'), productFeature('homologar.fiscal'), productFeature('homologar.pcp'), productFeature('homologar.comercial'),
     productFeature('homologar.tecnica'), productFeature('excecao_campo_chave.decidir'), productFeature('revisao.liberar'),
     budgetFeature('planejamento.gerir'), budgetFeature('categorias.gerir'), budgetFeature('excecao.tratar'), budgetFeature('excecao.vincular'),
-    budgetFeature('liberar_saldo'), budgetFeature('alerta.reconhecer'), budgetFeature('consultar_consolidado'), 'organizacao.consultar_consolidado',
-    'crm.consultar_consolidado', 'crm.desconto.aprovar', ...CRM_SUPERVISION, 'recebimento.bloqueio.decidir', 'locacao.contrato.aprovar', 'garantia.regra.aprovar',
+    budgetFeature('liberar_saldo'), budgetFeature('alerta.reconhecer'),
+    'crm.desconto.aprovar', ...CRM_SUPERVISION, 'recebimento.bloqueio.decidir', 'locacao.contrato.aprovar', 'garantia.regra.aprovar',
     'patrimonio.movimentacao.aprovar', 'integracao.fonte.decidir',
   ],
   Engenharia: [
@@ -119,7 +117,7 @@ const roleDetailedGrants: Partial<Record<Role, FunctionalityId[]>> = {
   Manutenção: [productFeature('ferramental.gerir')],
   Financeiro: [
     productFeature('fiscal.gerir'), productFeature('homologar.fiscal'), budgetFeature('planejamento.gerir'), budgetFeature('categorias.gerir'),
-    budgetFeature('excecao.tratar'), budgetFeature('excecao.vincular'), budgetFeature('alerta.reconhecer'), budgetFeature('consultar_consolidado'),
+    budgetFeature('excecao.tratar'), budgetFeature('excecao.vincular'), budgetFeature('alerta.reconhecer'),
   ],
 }
 

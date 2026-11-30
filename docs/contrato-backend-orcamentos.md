@@ -1,6 +1,6 @@
 # Contrato futuro do backend — Orçamentos
 
-Este documento registra o schema `t2_orcamentos` do `thalamus2-financas-api` (frontend `thalamus2-financas-web`). Os setores vêm da API de Pessoas (`GET /api/sectors`), nunca do schema dela. A primeira entrega oficial cobre grupos, categorias, orçamento anual com distribuição mensal e destinação por setor, previsão, retenção por saldo com decisão e alerta (detalhe na seção "Primeira entrega"); evento de pagamento Omie, planejamento assistido e consolidado de grupo continuam no mockup. O DRE desta entrega é a leitura descrita na seção Primeira entrega. Não define a ordem do produto: cadastros, operação, compras e vendas seguem funcionando no frontend até a vez de cada um. Login, empresa e permissão ficam no schema `t2_core`. O mockup de Finanças tem o DRE e Orçamentos. O orçamento destina o valor da categoria a setores utilizadores. Não há centro de custo no módulo. Contas a pagar e contas a receber aparecem no menu como abas em estruturação, sem dado: o título continua no Omie até elas serem desenhadas junto com Gestão de contratos e Ativos. O mockup continua sendo a referência funcional. Cada registro pertence a uma empresa, e a visão de grupo econômico é apenas consolidada e autorizada, conforme `docs/multitenancy.md`.
+Este documento registra o schema `t2_orcamentos` do `thalamus2-financas-api` (frontend `thalamus2-financas-web`). Os setores vêm da API de Pessoas (`GET /api/sectors`), nunca do schema dela. A primeira entrega oficial cobre grupos, categorias, orçamento anual com distribuição mensal e destinação por setor, previsão, retenção por saldo com decisão e alerta (detalhe na seção "Primeira entrega"); evento de pagamento Omie e planejamento assistido continuam no mockup. O DRE desta entrega é a leitura descrita na seção Primeira entrega. Não define a ordem do produto: cadastros, operação, compras e vendas seguem funcionando no frontend até a vez de cada um. Login, empresa e permissão ficam no schema `t2_core`. O mockup de Finanças tem o DRE e Orçamentos. O orçamento destina o valor da categoria a setores utilizadores. Não há centro de custo no módulo. Contas a pagar e contas a receber aparecem no menu como abas em estruturação, sem dado: o título continua no Omie até elas serem desenhadas junto com Gestão de contratos e Ativos. O mockup continua sendo a referência funcional. Há um tenant só; a empresa (Roboflex, Zontec) é cadastro do módulo Administração e nenhuma entidade de Orçamentos leva `company_id` ainda (decidido módulo a módulo). Não há grupo econômico nem visão consolidada, conforme `docs/multitenancy.md`.
 
 ## Recursos
 
@@ -19,7 +19,7 @@ Este documento registra o schema `t2_orcamentos` do `thalamus2-financas-api` (fr
 - `GET /api/budget-categories` e `POST /api/budget-categories` no tenant ativo
 - `PATCH /api/budget-categories/{id}`
 - `GET /api/budgets?year=YYYY&from_month=MM&to_month=MM&group=...&category_id=...` (intervalo de meses do mesmo ano; a fatia segue a distribuição mensal)
-- `GET /api/dre?year=YYYY&from_month=MM&to_month=MM&scope=tenant|group` (leitura; `group` exige `consultar_consolidado`)
+- `GET /api/dre?year=YYYY&from_month=MM&to_month=MM` (leitura)
 - `GET /api/budgets/{category_id}/{period}/cost-center-suggestion` e `PUT /api/budgets/{category_id}/{period}/cost-centers`
 - `PUT /api/budgets/{category_id}/{period}`
 - `PATCH /api/budgets/{id}/configuration`
@@ -28,12 +28,10 @@ Este documento registra o schema `t2_orcamentos` do `thalamus2-financas-api` (fr
 - `GET /api/budget-alerts` e `POST /api/budget-alerts/{id}/acknowledge`
 - `GET /api/budget-exceptions` e `POST /api/budget-exceptions/{id}/decision` (com `category_id` quando for reclassificação)
 - `POST /api/integrations/omie/payment-events`
-- `GET /api/economic-groups/{group_id}/budgets?period=YYYY` para consulta consolidada, exigindo a permissão `consultar_consolidado`
 - `POST /api/budgets/planning/growth` aplica um percentual sobre o realizado do ano anterior a um conjunto de categorias do tenant ativo
 - `POST /api/budgets/planning/revenue-target` calcula o percentual da meta de faturamento e aplica a todas as categorias ativas do tenant
 - `PUT /api/budgets/{category_id}/{period}/monthly` grava a distribuição mensal, rejeitando soma diferente do valor do ano
 - `POST /api/budgets/planning/seasonality` reparte o ano de cada categoria pelo peso mensal do realizado do ano anterior; categoria sem orçamento ou sem base fica como está
-- `POST /api/economic-groups/{group_id}/budgets/planning/growth` e `POST /api/economic-groups/{group_id}/budgets/planning/revenue-target` exigem `consultar_consolidado` e `gerir`; gravam um orçamento por empresa, cada uma sobre o próprio realizado, e não criam lançamento de grupo
 
 Todo request mutável exige validação explícita. Erros usam `message`/`error`, conforme o padrão do backend.
 
@@ -52,7 +50,7 @@ Todo request mutável exige validação explícita. Erros usam `message`/`error`
 10. Recebimento físico e conclusão de serviço não criam realizado. A nota do Omie é a fonte do custo. Sem o documento de origem, o Financeiro vincula na mão. Compras, projetos e as outras origens passarão a enviar esse vínculo.
 11. A visão geral acompanha custo, despesa e investimento (grupos que não são receita nem dedução) e não armazena totais derivados. Financeiro e Admin veem todas as categorias; os demais veem só as contas em que são o responsável. Receita e dedução são planejadas à parte e lidas no DRE. Depreciação orçada sai dos ativos; a categoria correspondente classifica o lançamento e não recebe um segundo valor. Conta sem orçado, realizado e previsão no intervalo não entra nessa visão. A origem do desvio de uma conta agrupa previsão aberta e realizado do intervalo pelo setor do lançamento e compara com o valor destinado ao setor; o que não tem utilizador não libera demanda. O DRE mostra o pago por setor.
 12. Toda mutação usa o tenant resolvido no servidor a partir da sessão; `tenant_id` nunca é aceito livremente no corpo do request.
-13. A visão de grupo econômico soma somente empresas autorizadas e categorias explicitamente mapeadas para uma categoria corporativa. Categoria não mapeada é exibida como não classificada; o saldo e o bloqueio continuam na empresa de origem.
+13. Não há visão de grupo econômico: as categorias são do tenant. Se um dia houver mais de uma empresa com orçamento próprio, o mapeamento corporativo será desenhado então.
 
 ## Primeira entrega (`thalamus2-financas`)
 
@@ -62,7 +60,7 @@ Rotas sob `core.session` e `feature:modulo.orcamentos.consultar`. Quem só consu
 
 | Rota | Permissão extra | Faz |
 | --- | --- | --- |
-| `GET /api/budget-workspace?year` | — | Tudo o que a tela precisa do ano: empresas legíveis, grupos, categorias, orçamentos (com mensal e setores), lançamentos do ano e do anterior, exceções, alertas, abordagens do assistente e simulação salva. Com `consultar_consolidado`, inclui as empresas do grupo |
+| `GET /api/budget-workspace?year` | — | Tudo o que a tela precisa do ano: grupos, categorias, orçamentos (com mensal e setores), lançamentos do ano e do anterior, exceções, alertas, abordagens do assistente e simulação salva. |
 | `GET /api/budget-groups` | — | Grupos fixos e criados, mais a lista de motivos de alteração |
 | `POST /api/budget-groups` | `categorias.gerir` | Grupo novo com código livre de dois dígitos |
 | `GET /api/budgets?year&from_month&to_month` | — | Visão por grupo: orçado da fatia, previsto, realizado, saldo, uso, sinais, retenções e alertas pendentes |
@@ -83,7 +81,6 @@ Rotas sob `core.session` e `feature:modulo.orcamentos.consultar`. Quem só consu
 | `POST /api/budget-planning/seasonality` | `planejamento.gerir` | Reparte o ano pelo peso de cada mês no realizado do ano anterior |
 | `POST /api/budget-simulations/{year}` | `planejamento.gerir` | Salva o retrato do plano do ano (uma simulação por empresa e ano) |
 | `POST /api/budget-simulations/{year}/apply` | `planejamento.gerir` | Copia a simulação salva para o orçamento |
-| `POST /api/budget-planning/group-revenue-target` | `planejamento.gerir` + `consultar_consolidado` | Meta do grupo: o percentual é calculado sobre a receita somada e gravado no orçamento de cada empresa autorizada |
 | `GET /api/budget-exceptions?status` | — | Fila de "Saldo excedido" |
 | `POST /api/budget-exceptions/{id}/decision` | `liberar_saldo` | Liberar aplica o retido; recusar cancela a previsão. Justificativa obrigatória |
 | `GET /api/budget-alerts?status` | — | Alertas e bloqueios (com `exception_id` do bloqueio) |
@@ -97,14 +94,12 @@ Diferenças em relação ao contrato acima e ao mockup:
 - `orcamentos.gerir` foi dividida em `orcamentos.planejamento.gerir` (valores, regra, setores, simulação, previsões) e `orcamentos.categorias.gerir` (cadastro, responsável e executor). No mockup, regra e destinação ainda pedem `categorias.gerir`; no oficial pedem `planejamento.gerir`.
 - O cancelamento é `POST /api/budget-forecasts/cancel` com `source_module`, `source_id` e motivo no corpo.
 - Hoje a previsão é registrada e cancelada à mão na ficha, com `source_module` = `Manual` (só no oficial). Compras e contratos usarão a mesma rota quando forem oficiais.
-- A visão do grupo não junta categorias por código: cada empresa tem a própria linha, e só a taxonomia fixa soma na mesma seção. Grupo criado por uma empresa aparece com o nome dela. Juntar contas entre empresas exige o mapeamento corporativo da regra 13, que ainda não existe.
 - Mudar o valor de uma conta mantém a participação dos setores sobre o valor; reduzir abaixo do destinado reduz os setores na mesma proporção. Mudar o valor do ano refaz a distribuição mensal em doze partes.
 - O ciente fica com quem gere ou com quem foi avisado (`notified_user_ids`). O aviso aparece na tela e no sino; ainda não há e-mail.
-- O nome do grupo econômico não vem na sessão do core; a tela mostra "Grupo".
 
 ### DRE
 
-`GET /api/dre?year&from_month&to_month&scope=tenant|group` fica em `routes/dre.php`, exigido dentro do grupo autenticado (`core.session`) e com a permissão `modulo.dre.consultar`. Não herda `modulo.orcamentos.consultar`. `scope=group` exige `orcamentos.consultar_consolidado` e soma somente `CurrentSession::readableTenantIds('orcamentos.consultar_consolidado')`. A rota não lê tenant enviado pelo navegador.
+`GET /api/dre?year&from_month&to_month` fica em `routes/dre.php`, exigido dentro do grupo autenticado (`core.session`) e com a permissão `modulo.dre.consultar`. Não herda `modulo.orcamentos.consultar`. A rota não lê tenant enviado pelo navegador.
 
 O cálculo segue a regra 10 e `dre.ts`: receita, deduções, custos, variáveis, fixas, EBITDA, premiação, depreciação, não operacionais, lucro e CAPEX fora do resultado. Orçado é a fatia das categorias no intervalo; realizado é o lançamento `Realizado pago` ou `Realizado recebido` ainda não cancelado. Previsão não entra. A leitura em frases sai desses mesmos números. Depreciação e premiação ficam zeradas e a resposta diz o motivo: Ativos e Indicadores ainda não são oficiais. Receitas e despesas não operacionais e os impostos sobre o lucro também ficam zerados, porque não há conta. Contas a pagar e a receber não entram.
 

@@ -80,7 +80,7 @@ Princípios:
 5. **Estado fora do pod.** Banco, Redis e armazenamento de objetos guardam o que precisa sobreviver a um reinício.
 6. **Autenticação própria.** Usuários, perfis, empresas, grupos econômicos e sessão nascem no schema `t2_core`, no `thalamus2-core-api`. As outras APIs validam o token nele. Perfis concedem funcionalidades e podem ser atribuídos em conjunto; Admin é imutável e sempre recebe tudo.
 
-O modelo completo de tenant, grupo econômico, autorização consolidada e propagação de contexto está em `docs/multitenancy.md`.
+O modelo de tenant (um só na prática), empresa como cadastro interno e propagação de contexto está em `docs/multitenancy.md`.
 
 ---
 
@@ -134,7 +134,7 @@ Um par `-web`/`-api` por módulo da home, mais a base. A lista completa, com por
 | Repositório | Conteúdo |
 | --- | --- |
 | `thalamus-2.0` | Mockup geral, com todos os módulos |
-| `thalamus2-core` | `api/`: antigo `thalamus-2-core`. Login, empresas, grupos, perfis, cofre Omie e validação de sessão. `web/`: casca |
+| `thalamus2-core` | `api/`: antigo `thalamus-2-core`. Login, organização, perfis e validação de sessão. `web/`: casca. Empresas e chaves Omie ficam em `thalamus2-administracao` |
 | `thalamus2-ui` e `thalamus2-kernel` | Pacotes compartilhados: `thalamus2-ui` (npm, das webs) e `thalamus2-kernel` (composer, das APIs). Antes eram um só, `thalamus2-shared` |
 | `thalamus2-pessoas`, `thalamus2-comercial`, `thalamus2-engenharia`, `thalamus2-financas` | Módulos revisados, cada um com `api/` e `web/` |
 | `thalamus2-infra` | `docker compose` local, manifestos Kubernetes (Kustomize), políticas e runbooks |
@@ -162,7 +162,7 @@ Regras desde o primeiro commit:
 
 - Cada API usa só o próprio schema, com usuário limitado a esse schema. Toda tabela de negócio recebe `tenant_id`.
 - API não lê o schema de outra. O dado alheio entra por HTTP à API daquele módulo, repassando o token do usuário, ou por evento.
-- O `thalamus2-core-api` é a única fonte de usuário, empresa, grupo econômico e permissão. As outras APIs resolvem a sessão em `GET /api/internal/session`, com chave interna e cache curto.
+- O `thalamus2-core-api` é a única fonte de usuário, tenant e permissão. A empresa e a chave do Omie ficam no `thalamus2-administracao-api`. As outras APIs resolvem a sessão em `GET /api/internal/session`, com chave interna e cache curto.
 - Eventos de domínio (`PrevisaoRegistrada`, `NotaOmieRecebida`) passam por uma tabela de *outbox* no schema de quem emite e saem pela fila.
 
 ---

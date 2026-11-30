@@ -84,6 +84,11 @@ function openBudgetNotice(alert: BudgetAlert) {
 const taskCount = computed(() => store.tasks().length)
 const syncErrors = computed(() => store.state.syncLogs.filter(entry => entry.status === 'erro').length)
 const lastSync = computed(() => store.state.syncLogs[0]?.at)
+// Empresas ativas com a chave do Omie cadastrada (nomes, sem chave). Sem nenhuma, o selo não aparece.
+const omieCompanies = computed(() => store.state.companies
+  .filter(company => company.tenantId === ui.activeTenantId && company.status === 'Ativa' && store.state.omieConnections.some(entry => entry.companyId === company.id && entry.appKey !== '' && entry.secretDefined))
+  .map(company => company.tradeName))
+const omieLabel = computed(() => syncErrors.value ? `Omie · ${syncErrors.value} falha(s)` : `Omie · ${omieCompanies.value.join(' · ')}`)
 
 const results = computed(() => {
   const term = query.value.trim().toLowerCase()
@@ -286,8 +291,8 @@ watch(() => ui.tourSteps.length, length => { if (length === 0) maybeStartTour() 
             </RouterLink>
           </template>
         </div>
-        <RouterLink to="/integracao" class="sync-pulse" :class="{ warn: syncErrors }" data-tour="omie-status" :title="syncErrors ? `${syncErrors} falha(s) para revisar` : `Última troca: ${lastSync ? fmtTime(lastSync) : '—'}`">
-          <i></i><span>Omie {{ syncErrors ? `· ${syncErrors} falha(s)` : 'conectado' }}</span>
+        <RouterLink v-if="omieCompanies.length" to="/integracao" class="sync-pulse" :class="{ warn: syncErrors }" data-tour="omie-status" :title="syncErrors ? `${syncErrors} falha(s) para revisar` : `Última troca: ${lastSync ? fmtTime(lastSync) : '—'}`">
+          <i></i><span>{{ omieLabel }}</span>
         </RouterLink>
       </nav>
       <p v-if="profileMissing.length && sessionPerson" class="notice warning" style="margin:12px 16px 0">

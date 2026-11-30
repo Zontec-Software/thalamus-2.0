@@ -34,14 +34,13 @@ import type { Opportunity, OpportunityTemperature } from '../../types/domain'
 import { fmtCurrency, fmtDate } from '../../utils/format'
 import { crmScope, useCrmScope } from './shared'
 
-const ZONTEC = 'tenant-roboflex-sul'
 const MONTHS = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
 const stageColors = ['#a8521b', '#c47a3a', '#5b47b0', '#2c7368', '#36703e', '#2a5f9e', '#6b3d8f']
 
 const store = useErpStore()
 const ui = useUiStore()
 const router = useRouter()
-const { opportunities, tenantIds, tenantName, grouped, canGroup, canTeam } = useCrmScope()
+const { opportunities, tenantIds, tenantName, canTeam } = useCrmScope()
 const ownerFilter = computed(() => canTeam.value ? (crmScope.owner ? [crmScope.owner] : undefined) : [ui.sessionUserId])
 
 const year = Number(today().slice(0, 4))
@@ -79,13 +78,13 @@ const openProposals = computed(() => {
 const conversion = computed(() => conversionOf(opportunities.value))
 const pct = (value: number | null) => value === null ? '—' : `${Math.round(value * 1000) / 10}%`
 
-/* Soluções Zontec. */
-const showSolutions = computed(() => tenantIds.value.includes(ZONTEC))
+/* Soluções. */
+const showSolutions = computed(() => opportunities.value.some(entry => funnelOf(entry) === 'Soluções'))
 const solutionOpen = computed(() => openOpportunities.value.filter(entry => funnelOf(entry) === 'Soluções'))
 const contracted = computed(() => periodMonths.value.reduce((sum, index) => sum + conquestsIn(store.state, tenantIds.value, monthKey(index), ownerFilter.value).mrr, 0))
 
 /* Funil, temperatura e oportunidades. */
-const stages = computed(() => tenantIds.value.length === 1 && tenantIds.value[0] === ZONTEC ? SOLUTION_STAGES.filter(stage => stage !== 'Implantação') : PRODUCT_STAGES)
+const stages = computed(() => crmScope.funnel === 'Soluções' ? SOLUTION_STAGES.filter(stage => stage !== 'Implantação') : PRODUCT_STAGES)
 const filtered = computed(() => opportunities.value.filter(entry => !temperature.value || (entry.temperature ?? 'Frio') === temperature.value))
 const funnelRows = computed(() => {
   const rows = salesFunnel(filtered.value.filter(entry => stages.value === PRODUCT_STAGES ? funnelOf(entry) === 'Produtos' : funnelOf(entry) === 'Soluções'), stages.value)
@@ -104,7 +103,7 @@ const pendencyTone = (value: string) => value === 'Em dia' ? 'success' : value =
 const age = (entry: Opportunity) => entry.createdAt ? Math.max(0, Math.round((new Date(today()).getTime() - new Date(entry.createdAt.slice(0, 10)).getTime()) / 86400000)) : 0
 const untriaged = computed(() => canTeam.value && store.can('crm.carteira.gerir') ? partnersWithoutOwner(store.state).length : 0)
 
-/* Meta da empresa ativa. O grupo não grava meta: cada empresa grava a sua e o painel soma. */
+/* Meta do tenant ativo. */
 const companyGoal = computed(() => store.state.salesGoals.find(entry => entry.tenantId === ui.activeTenantId && entry.year === year))
 const canApprove = computed(() => store.can('crm.meta.aprovar') && !!companyGoal.value && !companyGoal.value.approvedBy && companyGoal.value.savedBy !== ui.userName)
 const frozen = computed(() => frozenMonths(year))
@@ -134,10 +133,9 @@ const pick = (value: OpportunityTemperature) => { temperature.value = temperatur
     <div class="section-head" style="margin-top:0">
       <div>
         <h2>{{ title }}</h2>
-        <p>Notas autorizadas do cenário, com intercompany e cancelamentos excluídos{{ grouped ? '. O grupo soma as empresas; cada nota continua da sua empresa' : '' }}.</p>
+        <p>Notas autorizadas do cenário, com intercompany e cancelamentos excluídos.</p>
       </div>
       <div class="panel-controls">
-        <select v-if="canGroup" v-model="crmScope.groupId" class="filter" aria-label="Empresa"><option value="">{{ tenantName() }}</option><option v-for="group in store.state.economicGroups" :key="group.id" :value="group.id">{{ group.name }}</option></select>
         <select v-if="period !== 'year'" v-model.number="month" class="filter" aria-label="Mês"><option v-for="(name, index) in MONTHS" :key="name" :value="index">{{ name }}</option></select>
         <div class="segmented">
           <button :class="{ active: period === 'month' }" @click="period = 'month'">Mensal</button>
@@ -160,7 +158,7 @@ const pick = (value: OpportunityTemperature) => { temperature.value = temperatur
   </article>
 
   <article v-if="showSolutions" class="card" data-tour="crm-solutions">
-    <div class="section-head" style="margin-top:0"><div><h2>Soluções Zontec</h2><p>Mensalidade e implantação da trilha Soluções.</p></div></div>
+    <div class="section-head" style="margin-top:0"><div><h2>Soluções</h2><p>Mensalidade e implantação da trilha Soluções.</p></div></div>
     <div class="kpi-strip" style="border-top:0; padding-top:0">
       <div class="kpi"><span>MRR estimado em aberto</span><strong>{{ fmtCurrency(solutionOpen.reduce((sum, entry) => sum + (entry.mrr ?? 0), 0)) }}</strong><small>{{ solutionOpen.length }} oportunidade(s)</small></div>
       <div class="kpi"><span>Implantação em aberto</span><strong>{{ fmtCurrency(solutionOpen.reduce((sum, entry) => sum + entry.value, 0)) }}</strong></div>
@@ -235,7 +233,7 @@ const pick = (value: OpportunityTemperature) => { temperature.value = temperatur
     <RouterLink v-if="canTeam" to="/crm/equipe">Equipe</RouterLink>
   </p>
 
-  <BaseModal :open="goalForm.open" :title="`Meta de ${year}`" subtitle="Cada empresa grava a sua meta; o grupo só soma. Depois de gravada, outra pessoa aprova." width="660px" @close="goalForm.open = false">
+  <BaseModal :open="goalForm.open" :title="`Meta de ${year}`" subtitle="Depois de gravada, outra pessoa aprova." width="660px" @close="goalForm.open = false">
     <div class="form-grid">
       <div class="field"><label>Empresa</label><input :value="tenantName()" disabled /></div>
       <div class="field">

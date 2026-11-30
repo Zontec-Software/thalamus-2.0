@@ -24,7 +24,7 @@ import { createSeedState } from '../mocks/seed'
 import { MockOmieGateway } from '../services/omie/mockOmieGateway'
 import { FUNCTIONALITIES, profileCan, syncAccessCatalog } from '../domain/access'
 import { productActions } from '../views/products/actions'
-import { provisionCompany, saveEconomicGroup, saveOmieConnection } from '../domain/platform'
+import { provisionTenant } from '../domain/platform'
 import { addRole, assertShipmentCarrier, carrierChoices, clientSalesBase, createPartner, decideAbcSuggestion, inactivateRole, registerAnnualBilling, setPartnerVertical } from '../domain/partners'
 import { saveTooling } from '../domain/engineering'
 import { createResource, inactivateResource, removeResource, updateResource } from '../domain/resources'
@@ -90,18 +90,17 @@ describe('cenário de demonstração', () => {
     expect(productLifeTabs(state, abs)).toEqual(['active', 'review'])
   })
 
-  it('abre uma empresa zerada só com o Admin e o catálogo do código', () => {
+  it('abre um tenant zerado só com a empresa padrão, o Admin e o catálogo do código', () => {
     const state = createSeedState()
-    const created = provisionCompany(state, { legalName: 'Nova Indústria Ltda.', tradeName: 'Nova', document: '11.111.111/0001-11', city: 'Campinas', adminName: 'Ana Admin', adminEmail: 'ana@nova.example' })
+    const created = provisionTenant(state, { legalName: 'Nova Indústria Ltda.', tradeName: 'Nova', document: '11.111.111/0001-11', city: 'Campinas', adminName: 'Ana Admin', adminEmail: 'ana@nova.example' })
     const profiles = state.accessProfiles.filter(entry => entry.tenantId === created.tenantId)
     expect(profiles).toHaveLength(1)
     expect(profiles[0]).toMatchObject({ system: true, name: 'Admin' })
     expect(profiles[0].functionalityIds).toEqual(FUNCTIONALITIES.map(entry => entry.id))
-    expect(state.omieConnections.find(entry => entry.tenantId === created.tenantId)?.status).toBe('Não configurada')
-    const groupId = saveEconomicGroup(state, { id: '', name: 'Grupo Norte', description: '', tenantIds: ['tenant-roboflex', created.tenantId] })
-    expect(state.tenants.filter(entry => entry.groupId === groupId)).toHaveLength(2)
-    saveOmieConnection(state, created.tenantId, 'chave-demo', 'Conta nova', true)
-    expect(state.omieConnections.find(entry => entry.tenantId === created.tenantId)).toMatchObject({ status: 'Simulada', secretDefined: true, appKey: 'chave-demo' })
+    const companies = state.companies.filter(entry => entry.tenantId === created.tenantId)
+    expect(companies).toHaveLength(1)
+    expect(companies[0]).toMatchObject({ tradeName: 'Nova', isDefault: true, status: 'Ativa' })
+    expect(state.omieConnections.some(entry => entry.tenantId === created.tenantId)).toBe(false)
   })
 
   it('posiciona cada pedido em uma etapa coerente do fluxo', () => {
@@ -476,7 +475,7 @@ describe('orçamento integrado por categoria e período', () => {
     expect(dreReading(dre.lines, { year: '2026', fromMonth: 1, toMonth: 12 }).join(' ')).toContain('EBITDA')
   })
 
-  it('lê o DRE entre dois meses e soma o grupo sem misturar a empresa', () => {
+  it('lê o DRE entre dois meses', () => {
     const state = createSeedState()
     const october = dreStatement(state, [TENANT], { year: '2026', fromMonth: 10, toMonth: 10 })
     expect(october.lines.find(line => line.id === 'rob')?.budget).toBe(4_000_000)
@@ -484,13 +483,11 @@ describe('orçamento integrado por categoria e período', () => {
     expect(october.lines.find(line => line.id === 'custos')?.realized).toBe(96740 + 17450 + 41600 + 890)
     const january = dreStatement(state, [TENANT], { year: '2026', fromMonth: 1, toMonth: 1 })
     expect(january.lines.find(line => line.id === 'custos')?.realized).toBe(0)
-    const group = dreStatement(state, [TENANT, 'tenant-roboflex-sul'], { year: '2026', fromMonth: 1, toMonth: 12 })
-    expect(group.lines.find(line => line.id === 'rob')?.budget).toBe(66_000_000)
     expect(() => dreStatement(state, [TENANT], { year: '2026', fromMonth: 9, toMonth: 2 })).toThrow('período')
     expect(periodLabel({ year: '2026', fromMonth: 3, toMonth: 5 })).toBe('março a maio de 2026')
   })
 
-  it('lê o orçamento e o setor do período sem misturar empresas', () => {
+  it('lê o orçamento e o setor do período', () => {
     const state = createSeedState()
     const year = financeSnapshot(state, [TENANT], '2026', 1, 12)
     expect(year.receita.budget).toBe(48_000_000)
@@ -502,9 +499,6 @@ describe('orçamento integrado por categoria e período', () => {
     const october = financeSnapshot(state, [TENANT], '2026', 10, 10)
     expect(october.realizedPaid).toBe(year.realizedPaid)
     expect(financeSnapshot(state, [TENANT], '2026', 1, 1).realizedPaid).toBe(0)
-    const group = financeSnapshot(state, [TENANT, 'tenant-roboflex-sul'], '2026', 1, 12)
-    expect(group.centers.filter(entry => entry.name === 'Suprimentos')).toEqual([year.centers[0]])
-    expect(group.receita.budget).toBeGreaterThan(year.receita.budget)
     expect(() => financeSnapshot(state, [TENANT], '2026', 8, 3)).toThrow('período')
   })
 

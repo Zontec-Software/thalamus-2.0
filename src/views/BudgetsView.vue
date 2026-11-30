@@ -7,7 +7,7 @@ import PeriodScopeBar from '../components/PeriodScopeBar.vue'
 import { usePeriodScope } from '../composables/usePeriodScope'
 import { profileCan } from '../domain/access'
 import {
-  CAPEX_GROUP, RECEITA_GROUP, budgetPlanBriefing, budgetSummary, childrenOf, groupPriorYearRealized, groupsFor, growthForTarget, inMonthRange, seesBudgetException, viewerCategoryScope,
+  CAPEX_GROUP, RECEITA_GROUP, budgetPlanBriefing, budgetSummary, childrenOf, groupsFor, growthForTarget, inMonthRange, seesBudgetException, viewerCategoryScope,
   isBudgetLeaf, isDepreciationCategory, isSpendCategory, leavesInGroup, linkableDocuments, nextCategoryCode, rangeSummary, realizedOfYear,
 } from '../domain/budget'
 import { assetDepreciation, periodLabel } from '../domain/dre'
@@ -35,7 +35,7 @@ const ui = useUiStore()
 const screen = ref<Screen>('visao')
 const onlyOverrun = ref(false)
 const metaValue = ref(0)
-const { year, fromMonth, toMonth, scope, members: groupMemberTenants, groupView, tenantIds: scopeTenants, viewingTenantId, scopeLabel } = usePeriodScope()
+const { year, fromMonth, toMonth, tenantIds: scopeTenants, viewingTenantId, scopeLabel } = usePeriodScope()
 
 /** O guia explica uma aba por vez: cada alvo abre a aba em que ele mora. */
 const TOUR_SCREEN: [string, Screen][] = [
@@ -68,8 +68,7 @@ watch(() => ui.budgetTab, value => {
 const shortMonths = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez']
 const canManage = computed(() => store.can('orcamentos.planejamento.gerir') || store.can('orcamentos.categorias.gerir'))
 const priorYear = computed(() => String(Number(year.value) - 1))
-const economicGroup = computed(() => store.state.economicGroups.find(entry => entry.id === groupMemberTenants.value[0]?.groupId))
-const canEditHere = computed(() => canManage.value && !groupView.value && viewingTenantId.value === ui.activeTenantId)
+const canEditHere = computed(() => canManage.value)
 const planning = computed(() => screen.value === 'anual' || screen.value === 'mensal' || screen.value === 'capex')
 const round2 = (value: number) => Math.round(value * 100) / 100
 
@@ -98,9 +97,7 @@ const statement = computed(() => {
   const lines: StatementLine[] = []
   for (const group of groups) {
     const sign: 1 | -1 = control || screen.value === 'capex' || group.name === RECEITA_GROUP ? 1 : -1
-    const heads = groupView.value
-      ? [...new Map(topLevel.value.filter(item => item.group === group.name).map(item => [item.code, item])).values()]
-      : topLevel.value.filter(item => item.group === group.name)
+    const heads = topLevel.value.filter(item => item.group === group.name)
     const leafIds = (head: BudgetCategory) => {
       const same = categories.value.filter(entry => entry.code === head.code && !entry.parentId)
       const kids = same.flatMap(entry => childrenOf(store.state, entry.id))
@@ -234,12 +231,7 @@ function depreciationLine(line: StatementLine) {
   return line.kind === 'conta' && line.parts.length > 0 && line.parts.every(part => depreciationId(part.id))
 }
 const savedSimulation = computed(() => store.state.budgetSimulations.find(entry => entry.tenantId === ui.activeTenantId && entry.year === year.value))
-const readOnlyNote = computed(() => {
-  if (!canManage.value || canEditHere.value) return ''
-  if (groupView.value) return 'A visão do grupo soma as empresas e não edita linha. A meta do grupo vale para cada empresa.'
-  return `Você está vendo ${scopeLabel.value} só para leitura. Para editar, entre nessa empresa.`
-})
-const planBriefing = computed(() => groupView.value ? null : budgetPlanBriefing(store.state, viewingTenantId.value || ui.activeTenantId, year.value))
+const planBriefing = computed(() => budgetPlanBriefing(store.state, viewingTenantId.value, year.value))
 const chosenApproach = ref<BudgetApproachId | null>(null)
 watch(year, () => { chosenApproach.value = null })
 const signedPct = (value: number) => `${value >= 0 ? '+' : ''}${value}%`
@@ -252,14 +244,10 @@ function useApproach(id: BudgetApproachId) {
 }
 function applyMeta() {
   if (!(metaValue.value > 0)) return
-  if (groupView.value) store.applyGroupRevenueTarget(economicGroup.value!.id, year.value, metaValue.value)
-  else store.applyRevenueTarget(year.value, metaValue.value)
+  store.applyRevenueTarget(year.value, metaValue.value)
 }
-const metaBase = computed(() => groupView.value && economicGroup.value
-  ? groupPriorYearRealized(store.state, economicGroup.value.id, year.value, 'Receita')
-  : leavesInGroup(store.state, viewingTenantId.value || ui.activeTenantId, RECEITA_GROUP).reduce((sum, leaf) => sum + realizedOfYear(store.state, leaf.id, priorYear.value), 0))
+const metaBase = computed(() => leavesInGroup(store.state, viewingTenantId.value, RECEITA_GROUP).reduce((sum, leaf) => sum + realizedOfYear(store.state, leaf.id, priorYear.value), 0))
 const metaPreview = computed(() => growthForTarget(metaBase.value, metaValue.value))
-const canPlanGroup = computed(() => store.can('orcamentos.consultar_consolidado') && store.can('orcamentos.planejamento.gerir'))
 const capexLines = computed(() => visibleStatement.value.filter(entry => entry.kind === 'conta'))
 const capexTotals = computed(() => capexLines.value.reduce((sum, line) => ({ budget: sum.budget + lineBudget(line), realized: sum.realized + lineRealized(line) }), { budget: 0, realized: 0 }))
 
@@ -559,9 +547,9 @@ watch([year, screen], () => { splitCategoryId.value = '' })
   <div class="budget-top">
     <div>
       <h2>Orçamento {{ screen === 'visao' ? periodText : year }}</h2>
-      <p class="cell-sub">{{ screen === 'acoes' || screen === 'categorias' ? store.state.tenants.find(entry => entry.id === ui.activeTenantId)?.tradeName : scopeLabel }}<template v-if="planning"> · base no realizado de {{ priorYear }}</template></p>
+      <p class="cell-sub">{{ scopeLabel }}<template v-if="planning"> · base no realizado de {{ priorYear }}</template></p>
     </div>
-    <PeriodScopeBar v-model:year="year" v-model:from="fromMonth" v-model:to="toMonth" v-model:scope="scope" :months="screen === 'visao'" :companies="screen === 'visao' || planning" />
+    <PeriodScopeBar v-model:year="year" v-model:from="fromMonth" v-model:to="toMonth" :months="screen === 'visao'" />
   </div>
 
   <nav class="orc-tabs" data-tour="budget-tabs">
@@ -570,8 +558,6 @@ watch([year, screen], () => { splitCategoryId.value = '' })
     <button type="button" :class="{ on: screen === 'categorias' }" data-tour="budget-tab-categorias" @click="screen = 'categorias'">Categorias</button>
     <button type="button" :class="{ on: planning }" data-tour="budget-tab-planejamento" @click="screen = planning ? screen : 'anual'">Planejamento</button>
   </nav>
-
-  <p v-if="readOnlyNote && (screen === 'visao' || planning)" class="notice">{{ readOnlyNote }}</p>
 
   <!-- Visão geral -->
   <template v-if="screen === 'visao'">
@@ -748,7 +734,7 @@ watch([year, screen], () => { splitCategoryId.value = '' })
           <p>Três planos para {{ year }}, cada conta crescendo sobre o próprio realizado de {{ priorYear }}. Mercado, internet e atas são um dossiê de demonstração: o sistema não acessa a web nem arquivo de reunião.</p>
         </div>
       </div>
-      <p v-if="!planBriefing" class="assistant-note">Escolha uma empresa. O assistente monta o plano dela, não a soma do grupo.</p>
+      <p v-if="!planBriefing" class="assistant-note">O assistente monta o plano do orçamento.</p>
       <template v-else>
         <ul class="source-list">
           <li v-for="source in planBriefing.sources" :key="source.id">
@@ -762,7 +748,7 @@ watch([year, screen], () => { splitCategoryId.value = '' })
             <p>{{ approach.thesis }}</p>
             <b class="target">{{ fmtCurrency(approach.revenueTarget) }}</b>
             <small>Receita {{ signedPct(approach.revenueGrowth) }} · Custos {{ signedPct(approach.costGrowth) }} · Despesas {{ signedPct(approach.expenseGrowth) }} · Investimentos {{ signedPct(approach.capexGrowth) }}</small>
-            <button type="button" class="button small" :disabled="!canEditHere || !(approach.revenueBase > 0)" :title="canEditHere ? 'Grava esta abordagem no orçamento do ano' : 'Só a empresa ativa, com permissão de gerir, aplica o plano'" @click="useApproach(approach.id)">Usar esta</button>
+            <button type="button" class="button small" :disabled="!canEditHere || !(approach.revenueBase > 0)" :title="canEditHere ? 'Grava esta abordagem no orçamento do ano' : 'Só quem tem permissão de gerir o planejamento aplica o plano'" @click="useApproach(approach.id)">Usar esta</button>
           </article>
         </div>
       </template>
@@ -777,7 +763,7 @@ watch([year, screen], () => { splitCategoryId.value = '' })
         Realizado {{ priorYear }}: <strong>{{ fmtCurrency(metaBase) }}</strong>
         <template v-if="metaPreview !== null"> · <strong>{{ metaPreview >= 0 ? '+' : '' }}{{ metaPreview }}%</strong></template>
       </p>
-      <button class="button small" :disabled="(groupView ? !canPlanGroup : !canEditHere) || !(metaValue > 0)" @click="applyMeta"><TrendingUp :size="14" /> Definir meta e aplicar %</button>
+      <button class="button small" :disabled="!canEditHere || !(metaValue > 0)" @click="applyMeta"><TrendingUp :size="14" /> Definir meta e aplicar %</button>
     </article>
 
     <article v-if="screen === 'anual'" class="card flush">

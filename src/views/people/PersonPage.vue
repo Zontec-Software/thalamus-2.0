@@ -313,7 +313,7 @@ function registerReview() {
           <div class="kpi"><span>PIN do tablet</span><strong>••{{ person.pin.slice(-2) }}</strong><small>Os outros dígitos não aparecem</small></div>
         </div>
         <h3 class="partner-h">Perfis</h3>
-        <p class="hint">O número conta empresas em que a conta tem perfil, não empregos. Isso se define na Gestão de acesso: escolha a empresa, ou o grupo para ver o mapa. Acesso sem vínculo não cria usuário. Um emprego novo nasce em Pessoas, em Contratar aqui também. A posição não concede perfil.</p>
+        <p class="hint">O perfil se define na Gestão de acesso. A posição não concede perfil.</p>
         <section v-for="group in profilesByCompany" :key="group.tenant" class="person-section">
           <h3>{{ group.tenant }}</h3>
           <p class="cell-sub">{{ group.employed ? 'Vínculo nesta empresa.' : 'Acesso sem vínculo: a conta entra aqui, sem cadastro nem posição.' }}</p>
