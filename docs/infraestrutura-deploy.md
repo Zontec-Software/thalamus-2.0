@@ -190,11 +190,11 @@ Se o produto for vendido para outras empresas, a mesma separação evolui para i
 | Ambiente | Onde | Domínios | Dados | Omie |
 | --- | --- | --- | --- | --- |
 | Local | `docker compose` em `thalamus2-infra/local` (MySQL com os schemas, APIs e frontends) | `localhost` | Banco vazio, cadastro pela tela | Desligado |
-| Homologação | Namespace `thalamus2-hml` | `erp-homologacao.thalamus.ind.br` e `api-erp-homologacao.thalamus.ind.br` | Seed | Conta Omie de testes |
-| Produção | Namespace `thalamus2-prd` | `erp.thalamus.ind.br` e `api-erp.thalamus.ind.br` | Reais | Conta Omie da Roboflex |
+| Homologação | Namespace `thalamus2-hml` | `erp-homologacao.thalamus.ind.br` (casca e remotos) e `api-<modulo>.erp-homologacao.thalamus.ind.br` | Seed | Conta Omie de testes |
+| Produção | Namespace `thalamus2-prd` | `erp.thalamus.ind.br` (casca e remotos) e `api-<modulo>.erp.thalamus.ind.br` | Reais | Conta Omie da Roboflex |
 | Demonstração | GitHub Pages do repositório `thalamus-2.0` | `zontec-software.github.io/thalamus-2.0` | localStorage do navegador | Simulado |
 
-Os nomes de domínio ainda estão em aberto (seção 14). A autenticação é a do próprio 2.0.
+O esquema de endereços está decidido (30/11/2026): casca e remotos no mesmo host, com os remotos em `/remotes/<modulo>/`, e cada API em `api-<modulo>.<host>`. O domínio-base ainda não foi confirmado (seção 15). Build e publicação das imagens: `thalamus2-infra/README.md`, seção Publicação. A autenticação é a do próprio 2.0.
 
 Homologação e produção esperam o login e as permissões. O mockup navegável sai à parte: o workflow `.github/workflows/pages.yml` publica o build estático a cada push na `main`. Essa demonstração não tem banco, login nem Omie real.
 
@@ -255,7 +255,7 @@ Se o DevOps preferir `kubectl` na esteira, o comando é `kubectl apply -k overla
 
 | Imagem | Base | Observações |
 | --- | --- | --- |
-| `thalamus2-web` | build `node:22-alpine` → `nginxinc/nginx-unprivileged:1.27-alpine` | A configuração do ambiente entra na subida do contêiner (`/config.js`), e a mesma imagem serve homologação e produção. `try_files $uri /index.html`, porque o router usa histórico HTML5. Cache longo em `/assets/*` e `no-cache` no `index.html` |
+| `thalamus2-core-web` (casca) e `thalamus2-<modulo>-web` (remotos) | build `node:22-alpine` → `nginxinc/nginx-unprivileged:1.27-alpine` | A configuração do ambiente entra na subida do contêiner (`/config.js`), e a mesma imagem serve homologação e produção. `try_files $uri /index.html`, porque o router usa histórico HTML5. Cache longo em `/assets/*` e `no-cache` no `index.html` |
 | `thalamus2-core` | `php:8.3-fpm-alpine` + nginx, ou FrankenPHP | Extensões `pdo_mysql`, `redis`, `bcmath`, `intl`, `gd`, `zip`, `opcache`. Usuário sem root. `.dockerignore` obrigatório. Um processo por contêiner; o papel vem do comando do deployment |
 
 Node 22 LTS no build também cobre o Vite 8, que pede Node 20.19 ou mais.
@@ -339,4 +339,4 @@ Toda geração de código com IA, por módulo, segue:
 
 1. **Fleet ou `kubectl apply` na esteira.**
 2. **Armazenamento de objetos:** S3, Cloudflare R2 ou MinIO no cluster.
-3. **Domínios definitivos** (`erp.thalamus.ind.br` ou outro nome).
+3. **Domínio-base** (`thalamus.ind.br` ou outro nome). O esquema de endereços já está decidido (seção 7).
