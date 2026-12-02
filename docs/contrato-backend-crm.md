@@ -10,7 +10,7 @@ Repositório `thalamus2-comercial`: API em `api/` (schema `t2_comercial`) e tela
 | `activities` | oportunidade, tipo (`Ligação`, `E-mail`, `Reunião`, `Tarefa`), data e hora, texto, pauta, setor, concluída |
 | `proposals` | oportunidade, cliente, desconto (%), validade, data sugerida, condição de pagamento, situação (`Rascunho`, `Enviada`, `Aceita`, `Recusada`), motivo da recusa |
 | `proposal-lines` | proposta, produto (id na Engenharia), descrição, quantidade, preço unitário |
-| `sales-goals` | ano, valor, doze meses |
+| `sales-goals` | empresa (`company_id`), ano, valor, doze meses |
 
 ## Endpoints
 
@@ -33,9 +33,9 @@ Repositório `thalamus2-comercial`: API em `api/` (schema `t2_comercial`) e tela
 
 ## Regras
 
-1. Etapas: Novo contato (10%), Levantamento (20%), Qualificação (35%), Proposta (55%), Ganho (100%), Perdido (0%). Mudar a etapa atualiza a probabilidade. Voltar para uma fase anterior exige motivo, gravado no histórico da oportunidade; avançar não exige. Origem, motivo de perda e motivo de recusa vêm das listas de Cadastros gerais (Indicação, Site, Prospecção, Cliente existente, Outro; Preço, Prazo, Solução, Concorrente, Cancelamento, Outro; Preço, Prazo, Solução, Concorrente, Outro).
-2. Oportunidade nova exige título e cliente com papel Cliente ativo. Nasce na primeira fase da trilha (Novo contato em Produtos, Prospecção em Soluções) e Frio.
-3. Oportunidade encerrada (Ganho ou Perdido) não é editada.
+1. Etapas: Novo contato (10%), Levantamento (20%), Qualificação (35%), Proposta (55%), Ganho (100%), Perdido (0%). Mudar a etapa atualiza a probabilidade. Voltar para uma fase anterior exige motivo, gravado no histórico da oportunidade; avançar não exige. Origem, motivo de perda e motivo de recusa vêm das listas de Cadastros gerais (Site, Feira, Indicação, Prospecção; Preço, Prazo, Solução, Concorrente, Cancelamento, Outro; Preço, Prazo, Solução, Concorrente, Outro).
+2. Oportunidade nova exige título e cliente com papel Cliente ativo. Nasce na primeira fase da trilha (Novo contato em Produtos, Prospecção em Soluções) e Morna.
+3. Oportunidade encerrada (Ganho ou Perdido) não é editada: ganha não é perdida e perdida não reabre.
 4. Ganho só vem da proposta aceita. Perdido só com motivo; as propostas em andamento são canceladas com o mesmo motivo.
 5. Atividade exige texto. A próxima ação da oportunidade é a primeira atividade pendente em ordem de data.
 6. Proposta só em oportunidade aberta. Criar proposta leva a oportunidade para Proposta, se estiver antes.
@@ -80,12 +80,61 @@ Regras novas:
 14. Aceite: Soluções → Conquistado, sem pedido. Locação → contrato de locação, sem pedido. Produtos → um pedido, com canal e dono da conta. Aceite repetido é idempotente.
 15. Meta de faturamento só vale depois de aprovada; quem salvou não aprova. Realizado por competência: nota autorizada, conciliada, sem duplicata (empresa + chave fiscal), sem intercompany, sem devolução e emitida até o dia de corte. Sem conciliação é "sem conciliação", nunca zero.
 16. Esforço: a data da interação define a semana (segunda a domingo); pendente e devolvida ficam fora do placar; ninguém revisa o próprio registro; devolver exige motivo; o evento de origem é idempotente por `source`. Semana verde com 3 de 4 indicadores. A régua muda por vigência e a semana usa a vigente nela.
-17. Carteira: cliente sem responsável vigente vai para a triagem; trocar o responsável fecha a vigência anterior na véspera. Classes A1, A2, B, C1, C2 e A classificar.
+17. Carteira: cliente sem responsável vigente vai para a triagem; trocar o responsável fecha a vigência anterior na véspera. Classes A, B e C; sem classe fica em branco.
 18. Pedido de canal mantém o dono da conta e só se liga a atendimento do mesmo cliente e canal; dedupe por empresa + canal + identificador externo.
 19. Registro via MCP é idempotente por chave, ou por vendedor + provedor + identificador externo; conclui a tarefa existente preservando prazo e anexos; o autor é "ChatGPT via MCP · usuário".
 20. Anexos: até 5 arquivos de 10 MB (pdf, png, jpg, jpeg, webp, txt, csv, docx, xlsx, pptx, mp3, m4a, wav).
 
 Simulação no mockup (vira integração real): notas fiscais e conciliação (Omie), Agenda do Google e Meet, ChatGPT/MCP, armazenamento de anexos e os valores de partida da régua. Sem regra aprovada ainda: meta de parceiros ativos do perfil de canais ("A calibrar") e a régua de cobertura por classe.
+
+## Revisão de telas (protótipo paralelo, novembro de 2026)
+
+Referência no mockup: `src/domain/commercial.ts` (painel, metas, Minhas tarefas, ações externas, clientes), `src/domain/enterprise.ts` (`setSalesGoal`, `approveSalesGoal`, `addActivity`, `completeActivity`, `tasksForRole`), `src/views/crm/CrmDashboardView.vue`, `src/views/crm/OpportunityPage.vue`, `src/views/TasksView.vue` e `src/tests/comercialRegras.test.ts`.
+
+| Recurso | Mudança |
+| --- | --- |
+| `opportunities`, `proposals`, `sales-orders` | `company_id` (empresa do cadastro interno). Herança: cliente → oportunidade → proposta → pedido. O pedido vai ao Omie da empresa dele |
+| `sales-goals` | chave passa a ser empresa + ano; uma meta por empresa, cada uma com a própria aprovação |
+| `project-requests` (novo) | código `PRJ-0001`, oportunidade, título, prazo, situação (`Em análise`, `Aprovada`, `Recusada`), quem pediu, quem decidiu, observação, projeto criado |
+| `demands` (acréscimo) | `unit_price` (preço do catálogo de venda no momento do pedido), origem `Oportunidade` |
+
+Endpoints a definir: `PUT /api/sales-goals/{year}?company_id=` (vazio = todas as empresas ativas, cada mês aberto dividido por igual), `POST /api/sales-goals/{year}/approve` com a lista de empresas, `POST /api/opportunities/{id}/demands`, `POST /api/opportunities/{id}/pap` (chama a rota interna `POST /api/revision-requests` da Engenharia e guarda o código do PAP), `POST /api/opportunities/{id}/project-requests`, `POST /api/project-requests/{id}/decide` e `GET /api/my-tasks` (consolidado de todas as áreas).
+
+Regras novas:
+
+21. Meta por empresa. Gravar com "Todas as empresas" divide cada mês aberto igualmente entre as empresas ativas (a última absorve o resto). Mês que já passou fica congelado; ano encerrado não muda; a soma precisa ser maior que zero. Ratear igualmente nunca recusa nem fica negativo: o último mês aberto absorve o resto. Quem gravou não aprova.
+22. Painel: o recorte é uma empresa ou a soma das ativas. Conversão sem encerradas é 0%. Em aberto conta oportunidades abertas e propostas fora de Faturada e Cancelada. Pendência na ordem Ação vencida > Sem próxima ação > Sem responsável > Em dia. Tempo em aberto conta da primeira proposta ou, sem proposta, da ação mais antiga.
+23. Ações: Tarefa nasce com a data de hoje; Reunião exige pauta; Visita exige ata com 3 letras; Ligação é registrada concluída. Evidência com ao menos 3 letras; participantes opcionais (reunião e visita sem participantes ficam em conferência).
+24. Demanda da oportunidade: item do catálogo de venda (produto vendável com preço ou serviço vendável), quantidade e entrega; vai a Compras com o preço. CAC = Σ quantidade × preço das demandas não canceladas. PAP: título e prazo (a partir de hoje), só em oportunidade aberta; vira um pedido de revisão Em avaliação na Engenharia (Revisões), com origem "Oportunidade comercial" e documento de origem igual ao número da oportunidade. Aceito, a Engenharia abre a mudança de engenharia com os produtos da oportunidade. A ação na oportunidade mostra a situação do pedido (Em avaliação; Em andamento com a mudança e a etapa dela; Concluído, como entregue; Recusado com o retorno). Contrato do PAP em `docs/contrato-backend-produtos.md`. Projeto: pedido de avaliação para a Gestão; aprovar cria o projeto do tipo Cliente ligado à oportunidade, recusar exige motivo, quem pediu não decide.
+25. Proposta: nova proposta na mesma oportunidade e edição de itens criam a versão seguinte do mesmo número (`PROP-<número da oportunidade>-vN`); a anterior é cancelada como "Substituída pela versão N". Na criação, entrega e cenário fiscal são obrigatórios e começam vazios; a validade é só leitura. Voltar etapa exige justificativa de 3 caracteres.
+26. Minhas tarefas: tudo o que é da pessoa ou do perfil, de qualquer área; Admin e Gestor veem todas. Situações Vencida, Hoje, A vencer, Concluída, Entregue (pedido atendido pelo módulo dono) e Devolvida (evidência devolvida). Abas A fazer, Demandas, Concluídas e Ajustes de registro.
+
+## Kit com serviço, prévia da explosão e pendências da importação (dezembro de 2026)
+
+Referência no mockup: `src/domain/catalogExtensions.ts` (`kitExplosion`, `explodeKitLines`), `src/domain/enterprise.ts` (`acceptProposal`, `confirmSalesOrder`, `proposalOrderPreview`), `src/domain/crmRoutine.ts` (`openLegacyImportIssues`, `assignLegacyIssueOwner`), `src/components/KitExplosionPreview.vue`, `src/views/crm/TeamView.vue` e `src/tests/kitService.test.ts`. Delta para os repositórios oficiais em `docs/delta-mockup-para-oficial-kit-servico.md`.
+
+| Recurso | Mudança |
+| --- | --- |
+| `sales-order-lines` | `product_id` passa a ser opcional; `service_id` e `is_service` (já existe no oficial) para a linha de serviço vinda do kit. `revision` só na linha de produto |
+| `GET /api/proposals/{id}/explosion` (já existe no oficial) | cada linha traz `product_id` ou `service_id`, `is_service`, código, descrição, unidade, quantidade, preço rateado e o kit de origem; `issues` com `code`, `kit_id` e `message` |
+| `legacy-import-issues` (já existe no oficial) | `{id, company_id, legacy_id, opportunity_id, opportunity, kind, given_owner_id, given_owner_name, detail, created_at}`; `kind` = `owner_missing` ou `owner_unknown`. A tela usa `POST`/`PUT` da oportunidade para gravar o vendedor |
+
+Regras novas:
+
+27. Explosão do kit virtual no aceite (trilha Produtos): cada componente da estrutura vigente vira uma linha, produto ou serviço, com quantidade = quantidade do componente × quantidade do kit (3 casas) e preço = preço do kit × preço do componente ÷ Σ(quantidade × preço) (2 casas). Um nível só. O preço do produto é o vigente na tabela padrão; o do serviço é o do banco de serviços.
+28. O aceite recusa, sem gravar nada, com o primeiro motivo: `kit_without_components` (sem composição), `kit_component_inactive` (produto não Ativo ou serviço não Ativo/excluído), `kit_component_quantity` (quantidade ≤ 0) e `kit_component_without_price` (sem preço de tabela no produto, preço ≤ 0 no serviço, ou soma dos preços zero). A confirmação do pedido confere de novo que o serviço segue ativo.
+29. Linha de serviço (`is_service`): não gera OP, reserva, separação nem embarque; não entra no planejamento nem na expedição. No Omie vai como item de serviço do pedido; a NFS-e e a tributação do serviço são do Omie.
+30. Prévia (`O que o pedido vai receber`): mesma conta do aceite, sem gravar, na gaveta e na página da proposta, só na trilha Produtos e só antes do aceite (Rascunho, Em aprovação, Enviada). Mostra código, descrição, unidade, quantidade, preço rateado, Produto ou Serviço e os motivos de recusa em texto claro.
+31. Pendências da importação do CRM anterior: aparecem na triagem da carteira (Painel › Equipe › Carteira) para quem tem `crm.carteira.gerir`, com o motivo e **Atribuir vendedor**. Atribuir exige vínculo comercial, grava o vendedor na oportunidade e encerra a pendência; a pendência também some quando a oportunidade ganha vendedor por outro caminho.
+
+A validar com o negócio (o mockup escolheu o caminho que menos inventa):
+
+- Componente de produto sem preço na tabela padrão recusa o aceite. Antes, o mockup usava o custo × 2,4 como peso; saiu para não inventar número e para ficar igual ao oficial. Componente comprado (tipo 01 ou 02) precisa de preço na tabela padrão só para o rateio.
+- O preço do serviço é o campo do banco de serviços, sem tabela nem vigência.
+- O serviço não entra no prazo sugerido da proposta.
+- Diferença de centavos do rateio não é ajustada em nenhuma linha (igual ao oficial).
+- Serviço avulso posto direto na proposta continua fora do pedido de Produtos (comportamento anterior, sem mudança).
+- Código de serviço municipal (LC 116), ISS e retenções ficam no Omie; o Thalamus não os guarda.
 
 ## Pendente para o oficial
 
@@ -93,9 +142,9 @@ Revisado no mockup em novembro de 2026 e ainda não levado ao `thalamus2-comerci
 
 ## Entrega oficial
 
-As telas de `thalamus2-comercial-web` são cópias das de `src/views/crm` e da gaveta `src/components/records/ProposalRecord.vue`, com as mesmas rotas (`/crm`, `/crm/oportunidades`, `/crm/funil`, `/crm/agenda`, `/crm/oportunidade/:id`) e o mesmo `meta`. Hoje o oficial ainda tem a lista de propostas em `/crm/propostas` e no menu. No mockup ela saiu: as propostas ficam na ficha da oportunidade, as tarefas de aprovar desconto e cobrar retorno abrem a proposta pelo registro e `/crm/propostas` redireciona para `/crm/oportunidades`. A lista sai do oficial quando a evolução do CRM for copiada. Só a origem dos dados muda, por um adaptador (`web/src/stores/comercial.ts`) com os nomes da store do mockup.
+As telas de `thalamus2-comercial-web` são cópias das de `src/views/crm` e da gaveta `src/components/records/ProposalRecord.vue`, com as mesmas rotas (`/crm`, `/crm/oportunidades`, `/crm/oportunidade/:id`; `/crm/funil` e `/crm/agenda` saíram do mockup) e o mesmo `meta`. Hoje o oficial ainda tem a lista de propostas em `/crm/propostas` e no menu. No mockup ela saiu: as propostas ficam na ficha da oportunidade, as tarefas de aprovar desconto e cobrar retorno abrem a proposta pelo registro e `/crm/propostas` redireciona para `/crm/oportunidades`. A lista sai do oficial quando a evolução do CRM for copiada. Só a origem dos dados muda, por um adaptador (`web/src/stores/comercial.ts`) com os nomes da store do mockup.
 
-- **Painel:** igual. A meta grava no tenant; não há seletor de grupo.
+- **Painel:** no oficial a meta ainda grava no tenant. O mockup passou a ter uma meta por empresa e o seletor Empresa (ver "Revisão de telas"); não há seletor de grupo.
 - **Oportunidades:** igual, sem o CAC no cartão de prévia.
 - **Nova oportunidade:** conversa com um assistente (`OpportunityChatDock`, estado em `stores/opportunityChat.ts`), minimizável e fixa no canto inferior direito, que substituiu o formulário. O assistente acha o cliente no cadastro, herda vertical e contato, deduz o restante do relato, cria a oportunidade (empresa ativa, vendedor logado, fria, primeira fase da trilha) e entrega o botão **Ver oportunidade**, que abre a ficha e minimiza a conversa para pedir ajustes. No mockup nada disso é real: as respostas são de exemplo, o áudio é um cronômetro e nenhuma oportunidade é criada. Contrato a definir para o oficial: endpoint do assistente (relato em texto ou transcrição, cliente por telefone ou nome, devolve a oportunidade criada e o que ficou em dúvida), idempotente por chave da conversa, com auditoria do que foi deduzido e do que foi confirmado.
 - **Entrada pelo WhatsApp Web:** extensão do Chrome (`extensao-whatsapp/`) que acrescenta a opção **Criar oportunidade** ao menu de cada mensagem e abre o chat com o contexto da mensagem escolhida até a última da conversa, por `postMessage` (protocolo em `src/domain/whatsappContext.ts`). O cliente é achado pelo telefone do contato (8 últimos dígitos; telefone repetido em dois clientes não é escolhido). No mockup a conversa é um exemplo fixo. Para o oficial: ler a conversa real depende de ler a página do WhatsApp Web, sem API pública e sujeita aos termos do WhatsApp; a alternativa estável é a API do WhatsApp Business. Falta escolher quais mensagens enviar (LGPD) e autenticar a extensão.
@@ -103,4 +152,27 @@ As telas de `thalamus2-comercial-web` são cópias das de `src/views/crm` e da g
 - **Proposta e pedido (documento único):** a gaveta da proposta ganhou a faixa de etapas até Faturada, o cenário fiscal, a personalização por linha, o transporte e o bloco do pedido; a lista Pedidos de venda é uma linha por documento (`salesDocuments`) e o painel do pedido leva de volta à proposta. No oficial, a etapa depois de Aprovada só pode ser lida do pedido quando Vendas, PCP e Expedição forem oficiais; até lá, a faixa termina em Aprovada. A etapa escolhida à mão e a nota `NF-SIM-` são do mockup: no oficial, Em produção, Expedição e Faturada precisam vir de Operações e do Omie, ou a escolha manual precisa de regra aprovada de conciliação com o pedido.
 - **Proposta (gaveta):** igual para produto, desconto, condições, envio, aceite e recusa. Mostra total, validade e entrega sugerida; o aceite mostra que o pedido aguarda o Omie.
 
-Escondido até o módulo dono ser oficial: CAC, demanda, PAP e projeto a partir da oportunidade; margem, custo e prazo de fabricação dos produtos; kit virtual; estoque disponível; linha de serviço; link do pedido de venda. Simulação do mockup que não foi levada: agenda Google e gravação do Meet, gravação de áudio, anexos, o chat com o assistente e a extensão do WhatsApp (a tela do oficial mantém o formulário até o assistente existir).
+**Estado da API (etapa 3a, 01/12/2026, branch `mockup-v78-etapa3-api` do `thalamus2-comercial-api`, sem pull request).** A API já entrega o que o mockup revisado tem para CRM, Propostas e Pedidos, e o contrato das rotas está em `docs/contrato-rotas.md` daquele repositório. A tela (`-web`, etapa 3b) ainda não usa nada disto.
+
+- **Empresa:** `company_id` em Cliente (Parceria), Oportunidade, Proposta, Pedido e Meta, herdado do cliente e validado em Administração; Omie por `OmieClient::forSession`; eventos do outbox levam `company_id`. Produto não é filtrado por empresa. "Todas as empresas" é a soma das ativas. Vínculo comercial, canais e esforço não levam `company_id`.
+- **Funil e Discovery:** trilhas Produtos e Soluções com fases e probabilidades; voltar de fase exige motivo; Discovery completo para Cálculo de custo e Proposta; implantação depois do aceite. Origem, solução e motivo de perda vêm das listas de Administração; lista vazia não inventa opção.
+- **Proposta:** versão `PROP-<oportunidade>-vN`, validade de 7 dias úteis (vence sozinha), desconto acima de 15 % com aprovação de outra pessoa, cenário fiscal, transporte, padrões, edição de itens com nova versão. **Aceite por trilha:** Produtos gera o pedido e `PropostaAceita`; Soluções vai a Conquistado e grava `ImplantacaoHabilitada`, sem pedido; Locação vai a Ganho e grava `ContratoLocacaoAceito`, sem pedido.
+- **Pedido:** nasce no aceite, confirma no Comercial (`PedidoConfirmado`), altera com motivo (`PedidoAlterado`) e cancela (`PedidoCancelado`, com aviso ao PCP se já planejado). Não há nota nem faturado: `invoice` é nulo e `NF-SIM-` não existe. **Em produção, Expedição e Faturada não são escolhidas pelo Comercial:** vêm de Operações por `POST /api/internal/sales-orders/{id}/stage` (`X-Internal-Key`), uma etapa por vez, com histórico e justificativa ao voltar; o Comercial só leva Aprovada e Em planejamento.
+- **Meta e faturamento:** meta por empresa, 12 meses, aprovada por outra pessoa, meses passados congelados, último mês aberto absorve o resto; faturamento por competência com o realizado nulo sem conciliação.
+- **PAP:** real. `POST /api/opportunities/{id}/pap` cria o pedido de revisão na Engenharia (`POST /api/internal/revision-requests`) e guarda o código; a situação é lida sob demanda com cache de 60 s. Demanda, avaliação de projeto e projeto continuam escondidos.
+- **Outros:** esforço sem régua de partida (`rule_missing`), carteira e classe comercial, canais, registro por MCP idempotente ("ChatGPT via MCP"), anexos no disco `local` por empresa (5 de 10 MB), `GET /api/my-tasks` no formato `ModuleTask`, painel por trilha e comando de migração do CRM anterior (`comercial:migrar-crm`). Criar oportunidade por assistente, chat ou WhatsApp não foi levado; Google Agenda e Meet não são simulados.
+
+**Estado da tela (etapa 3b, 01/12/2026, branch `comercial-web-empresa-pedidos-e-crm` do `thalamus2-comercial-web`, sem pull request).** A tela oficial é cópia das do mockup revisado, com adaptador sobre a API acima: Painel (seletor Empresa com "Todas as empresas", meta do ano, funil com selo, temperatura, lista com Empresa), Oportunidades e ficha (trilhas, Discovery, ações com evidência, registro por MCP, PAP real), Faturamento, Canais, Equipe (só com `crm.equipe.consultar`), Pedidos (`/pedidos`), página da proposta (`/pedidos/proposta/:id`), nova proposta e as rotas de Clientes. `/crm/funil` e `/crm/agenda` saíram; `/crm/propostas` redireciona para `/crm/oportunidades`. Em produção, Expedição e Faturada são só leitura; realizado e ticket sem conciliação aparecem como "sem conciliação"; esforço sem régua mostra "Régua não cadastrada"; Minhas tarefas declarado no manifesto (`tasks`). Não levados: assistente de nova oportunidade (formulário mantido, com empresa herdada do cliente), Google Agenda e Meet, demanda, projeto, CAC, kit, serviço, margem e prazo de produto, nota fiscal. Lacunas da API que a tela contorna: não há listagem de evidências a conferir (a fila da Equipe é montada com o retrato de 8 semanas), contato e endereço salvos do cliente não se editam e número, bairro e CEP não existem.
+
+**Kit com serviço, prévia e pendências (mockup de dezembro de 2026, não levado).** A API já tem a explosão (`App\Domain\Kits`), `GET /api/proposals/{id}/explosion`, `is_service` no pedido e `GET /api/legacy-import/issues`. Falta: a Engenharia expor `nature` e `components` em `sellable-items`, com `is_service` verdadeiro para serviço do banco de serviços (hoje sempre falso); a explosão aceitar componente de serviço sem `assertUsable` de produto e gravar `service_id` na linha; a tela copiar `KitExplosionPreview.vue`, as linhas de serviço do `OrderDrawer` e a seção de pendências da `TeamView`. Operações (ainda não oficial) precisa ignorar `is_service` em OP, reserva e expedição. Lista por repositório em `docs/delta-mockup-para-oficial-kit-servico.md`.
+
+**Rotas internas para Operações (02/12/2026, `thalamus2-comercial-api`).** Operações (`thalamus2-operacoes-api`, ver `docs/contrato-backend-planejamento.md`) lê e movimenta o pedido por rotas do grupo `core.session` + `thalamus.internal` (sessão do usuário e `X-Internal-Key`), sem tocar as rotas públicas:
+
+- `GET /api/internal/sales-orders` (`?stage=&company_id=&confirmed=`; a lista não traz `stages` nem `history`) e `GET /api/internal/sales-orders/{id}` (com `stages` e `history`). O pedido tem o formato da rota pública (`SalesOrderPresenter`) mais `client`, `partner_name`, `partner_document` e `proposal_number`.
+- `POST /api/internal/sales-orders/{id}/stage`: Expedição e Faturada chegam por aqui, com transição válida e histórico; voltar de etapa é de Operações, com justificativa. O Comercial não as escolhe.
+- `POST /api/internal/sales-orders/{id}/packed` com `{ dispatch_code }`: aviso de embarque, idempotente por `dispatch_code` (`200` com `recorded: false` quando repetido), grava histórico e auditoria sem mudar a etapa. Recusas `422` (`order_not_confirmed`, `order_cancelled`, `order_not_packable`) e `404`.
+- `GET /api/internal/partners` e `GET /api/internal/partners/{id}`: ver `docs/contrato-backend-parceiros.md`.
+
+Nenhuma dessas rotas confere `modulo.crm.consultar` nem `modulo.parceiros.consultar` e nenhuma aplica o escopo de vendedor (Operações funciona para quem só tem permissão de Operações), mas todas ficam no tenant da sessão e **nunca vazam para outro** (vazio ou 404). Linha de pedido de serviço (`is_service: true`, vinda do kit com serviço) é ignorada por Operações em OP, reserva e expedição. Formato e erros em `docs/contrato-rotas.md` do `thalamus2-comercial-api`.
+
+Escondido até o módulo dono ser oficial: CAC, demanda e projeto a partir da oportunidade (o PAP é real na API); margem, custo e prazo de fabricação dos produtos; kit virtual (até a Engenharia expor a composição); estoque disponível; linha de serviço; link do pedido de venda. Simulação do mockup que não foi levada: agenda Google e gravação do Meet, gravação de áudio, anexos, o chat com o assistente e a extensão do WhatsApp (a tela do oficial mantém o formulário até o assistente existir).

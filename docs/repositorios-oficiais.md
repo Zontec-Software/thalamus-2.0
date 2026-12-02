@@ -41,8 +41,9 @@ O ponto (`thalamus2.0-...`) foi descartado porque atrapalha imagem Docker, pacot
 | `thalamus2-administracao-api` e `thalamus2-administracao-web` | Empresas (Roboflex, Zontec), chaves do Omie (uma por empresa), domínio Google e Cadastros gerais | `t2_administracao` | 8005 / 5175 |
 | `thalamus2-pessoas-api` e `thalamus2-pessoas-web` | Setores, cargos, posições, colaboradores, vagas, candidatos, admissão, desligamento | `t2_pessoas` | 8001 / 5171 |
 | `thalamus2-comercial-api` e `thalamus2-comercial-web` | Parceiros (clientes, fornecedores, transportadoras) e CRM (oportunidades, funil, agenda, propostas) | `t2_comercial` | 8002 / 5172 |
-| `thalamus2-engenharia-api` e `thalamus2-engenharia-web` | Produtos, classes, estruturas, ciclo de vida e dados fiscais do item | `t2_engenharia` | 8003 / 5173 |
+| `thalamus2-engenharia-api` e `thalamus2-engenharia-web` | Produtos, classes, estruturas, ciclo e versões do produto, pedidos de revisão (PAP) e dados fiscais do item. O mockup v76 mudou o ciclo; a migração está em `contrato-backend-produtos.md` | `t2_engenharia` | 8003 / 5173 |
 | `thalamus2-financas-api` e `thalamus2-financas-web` | Orçamento anual por setor e categoria | `t2_orcamentos` | 8004 / 5174 |
+| `thalamus2-operacoes-api` e `thalamus2-operacoes-web` | Painel, Fluxo do pedido, Planejamento (OP manual por produto, áreas e capacidade), Ordens de produção, Qualidade (inspeção inicial e final, não conformidades) e Expedição (embalagem parcial, coleta e entrega). Lê Comercial, Engenharia e Pessoas por rotas internas; estoque, compras, postos e nota fiscal ficam indisponíveis, sem simulação (ver `contrato-backend-planejamento.md`). Grupo `operacoes` no GitLab: `https://gitlab.thalamus.ind.br/thalamus2/operacoes/thalamus2-operacoes-api.git` e `.../thalamus2-operacoes-web.git` | `t2_operacoes` | 8006 / 5176 |
 | `thalamus2-ui` | Pacote npm das webs: design system, componentes base, cliente HTTP com sessão, ícones e formatadores | — | — |
 | `thalamus2-kernel` | Pacote composer das APIs: sessão do core, tenant, funcionalidade, auditoria, outbox e chamada entre módulos | — | — |
 | `thalamus2-infra` | `docker compose` local, manifestos Kubernetes e runbooks | — | — |
@@ -51,7 +52,7 @@ O `thalamus-2-core` virou o `thalamus2-core-api`.
 
 ### Ficam só no mockup, por enquanto
 
-Compras, Requisições, Almoxarifado, Operações, Serviços e Contratos (assistência), Patrimônio, Gestão, títulos a pagar e a receber, e Postos. O catálogo de Serviços fica na Engenharia (`/servicos`) e o DRE fica em Finanças (`/dre`). Postos tem contrato e continua no mockup: o roteiro do produto depende dele.
+Compras, Requisições, Almoxarifado, Serviços e Contratos (assistência), Patrimônio, Gestão, títulos a pagar e a receber, e Postos. Operações já é oficial no que o contrato de Planejamento, Qualidade e Expedição descreve; Injeção, Montagem e Manutenção (postos e tablet) continuam só no mockup. O banco de Serviços fica na Engenharia, em Estruturação › Serviços (`/estruturacao/servicos` no mockup; o oficial ainda está em `/servicos`) e o DRE fica em Finanças (`/dre`). Postos tem contrato e continua no mockup: o roteiro do produto depende dele.
 
 ## Frontend: casca e módulos remotos
 
@@ -62,6 +63,7 @@ flowchart LR
   shell -->|remoteEntry| comercial["thalamus2-comercial-web"]
   shell -->|remoteEntry| engenharia["thalamus2-engenharia-web"]
   shell -->|remoteEntry| financas["thalamus2-financas-web"]
+  shell -->|remoteEntry| operacoes["thalamus2-operacoes-web"]
 ```
 
 - A casca usa Module Federation (`@module-federation/vite`). Cada módulo publica um `remoteEntry.js` e expõe `./module`: rotas, itens de menu e o manual do módulo.
@@ -95,7 +97,12 @@ flowchart LR
 | Finanças | Pessoas | Setores (o orçamento é por setor) |
 | Comercial (propostas) | Engenharia | Produtos vendáveis e preço de referência |
 | Comercial (CRM) | Comercial (parceiros) | Clientes, no mesmo schema |
+| Operações | Comercial | Pedidos confirmados, mudança de etapa e aviso de embarque, transportadoras e padrões de personalização (`/api/internal/sales-orders*` e `/api/internal/partners*`) |
+| Operações | Engenharia | Produzíveis, estrutura, roteiro e definições de produção (`/api/internal/production-items*` e `production-definitions`) e parâmetros de inspeção |
+| Operações | Pessoas | Pessoas e contagem por setor e subsetor (`/api/internal/people-by-sector`) |
 | Todos | Core | Sessão, empresa, permissões |
+
+As leituras de Operações usam rotas internas (`core.session` e `X-Internal-Key`) que **não conferem a permissão do módulo dono**: quem só tem permissão de Operações funciona, e o módulo dono devolve só o mínimo, sempre no tenant da sessão.
 
 Quando Suprimentos for oficializado, ele lê Fornecedores pela API do Comercial e não terá cadastro próprio.
 

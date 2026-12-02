@@ -84,3 +84,31 @@ Situação em 05/11/2026: telas copiadas do mockup em `thalamus2-pessoas-web/src
 A conta Google (Admin SDK) é real no oficial: a efetivação cria a conta, com a senha temporária mostrada uma única vez, e o desligamento a suspende; a falha do Google fica registrada sem desfazer o desligamento. O aviso de pendências de diretório nas listas (`DirectoryAlert`) ainda não foi copiado. Fica de fora no oficial, por decisão: Participar de um projeto e PIN do tablet. Os guias por tela estão portados e desligados por enquanto (passos comentados em `tours` de `web/src/module.ts`), sem os que dependem de gaveta de registro. O "O que ela vê" da aba Acesso lista módulos, sem as áreas do shell. Não há visão "financeira" separada: quem consulta dados sensíveis vê a ficha completa e os demais, a profissional.
 
 Pendência no core: um endpoint da navegação para a aba Acesso mostrar as áreas.
+
+Etapa 1 do mockup v78 (30/11/2026, branch `mockup-v78-etapa1`): `GET /api/my-tasks` (só sessão, `App\Domain\MyTasks`) entrega Minhas tarefas no formato único da casca, sempre com `status` Aberta e sem ação (o trabalho é feito na página do link):
+
+| Tarefa | Quem vê | Prazo | Link |
+| --- | --- | --- | --- |
+| Complete seus dados cadastrais: <lacunas> (Cadastro) | a própria pessoa | hoje | `/pessoas/pessoa/{id}?aba=dados` |
+| Vaga aberta · <vaga>: N candidatura(s) em andamento (Admissão) | `pessoas.admissao.gerir` e responsável da vaga; sem responsável, todos com a funcionalidade | data alvo | `/pessoas/admissao/{vaga}` |
+| Efetivar <candidato>[: N item(ns) pendente(s) no checklist] (Admissão) | igual à vaga, para candidato Selecionado | data alvo da vaga | `/pessoas/admissao/{vaga}/candidatura/{id}` |
+| Confirmar a entrevista de <candidato> · <local> (Admissão) | `pessoas.admissao.gerir` e o entrevistador (com `modulo.pessoas.consultar`); some ao confirmar | dia da entrevista | `/pessoas/admissao/{vaga}/candidatura/{id}` |
+| Desligamento de <pessoa>: N item(ns) pendente(s), ou Concluir o desligamento (Desligamento) | `pessoas.desligamento.gerir` | data efetiva | `/pessoas/desligamento/{id}` |
+| Revogar os acessos de <pessoa>, ou Refazer a revogação… quando falhou (Desligamento) | `pessoas.desligamento.gerir` | data efetiva | `/pessoas/desligamento/{id}` |
+
+São as pendências que o painel do mockup conta (`peopleBoard`); o `tasksForRole` do mockup ainda não as lista em Minhas tarefas. Item de checklist não tem pessoa responsável (o dono é texto, "A definir" ou "Admissão"), por isso não há tarefa por item atribuído a alguém. O checklist de movimentação (revisões opcionais) não vira tarefa. O manifesto do `thalamus2-pessoas-web` declara `tasks`. O perfil Supervisão comercial não pede mudança aqui: a ficha e o `CoreAccounts` usam os perfis do core, lidos em `GET /api/access-profiles`.
+
+**Rota interna para Operações (02/12/2026, branch `pessoas-api-rota-interna-operacoes` do `thalamus2-pessoas-api`).** `GET /api/internal/people-by-sector` é lida pela API de Operações (`thalamus2-operacoes-api`) para a capacidade por setor e subsetor (área de produção, Painel de capacidade e alocação de pessoas na Fábrica). Exige sessão (`core.session`) e `X-Internal-Key` (`thalamus.internal`) e **não confere `modulo.pessoas.consultar`**: Operações funciona para quem só tem permissão de Operações. Sem sessão, 401; sem a chave (ou errada), 403 `internal_forbidden`; o tenant vem sempre da sessão (outro tenant recebe listas vazias). As rotas públicas e as permissões delas não mudam.
+
+```json
+{
+  "date": "2026-12-02",
+  "sectors": [{ "id": 1, "name": "Produção", "parent_id": null, "people_count": 0, "people_count_total": 12 }],
+  "people": [{ "id": 7, "full_name": "…", "sector_id": 3, "active": true }]
+}
+```
+
+- `date` é o dia da leitura. `sector_id` é a lotação vigente hoje (setor ou subsetor; `null` sem lotação).
+- `people_count` conta só as pessoas **ativas** lotadas direto no setor; `people_count_total` soma também os subsetores abaixo. `active` segue a regra da lista pública (vínculo mais recente `Ativo` e sem desligamento em andamento): quem não está ativa aparece com `active: false`, para a alocação poder ser validada, e não entra em nenhuma contagem.
+- **Nunca devolve** CPF, salário, saúde, endereço, e-mail, telefone, foto, turno, gestor, situação do desligamento nem qualquer campo da ficha. Campo novo nessa rota só entra se Operações precisar dele e não for sensível.
+- Operações usa `people_count_total` nas áreas com subáreas; capacidade da área é pessoas ativas × 480 minutos por dia útil. Pessoas fora do ar vira "pessoas indisponíveis" na tela de Operações (contagem e ocupação nulas), nunca zero.
