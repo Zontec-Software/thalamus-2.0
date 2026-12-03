@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { Tablet } from 'lucide-vue-next'
 import StatusBadge from '../components/StatusBadge.vue'
 import { opProgress } from '../domain/engine'
+import { opOrdersLabel } from '../domain/planning'
 import { showOnFloor } from '../domain/resources'
 import { useErpStore } from '../stores/erp'
 import { useUiStore } from '../stores/ui'
@@ -22,8 +23,10 @@ const cells = computed(() => store.state.resources.filter(resource => resource.t
     upcoming: operations.filter(entry => entry.operation.status === 'Aguardando').length,
   }
 }))
-const cell = (opId: string, step: string) => store.state.productionOrders.find(op => op.id === opId)?.operations.find(operation => operation.name === step)
-const steps = computed(() => STEPS.filter(step => ops.value.some(op => op.operations.some(operation => operation.name === step))))
+/** A operação vem do banco de serviços e pode ter complemento ("Embalagem Hard"): a coluna é a do nome-base. */
+const inColumn = (name: string, step: string) => name === step || name.startsWith(`${step} `)
+const cell = (opId: string, step: string) => store.state.productionOrders.find(op => op.id === opId)?.operations.find(operation => inColumn(operation.name, step))
+const steps = computed(() => STEPS.filter(step => ops.value.some(op => op.operations.some(operation => inColumn(operation.name, step)))))
 </script>
 
 <template>
@@ -53,7 +56,7 @@ const steps = computed(() => STEPS.filter(step => ops.value.some(op => op.operat
       <thead><tr><th>OP / pedido</th><th>Produto</th><th v-for="step in steps" :key="step" class="step-head">{{ step }}</th><th>Situação</th></tr></thead>
       <tbody>
         <tr v-for="op in ops" :key="op.id" class="clickable" @click="ui.opDrawer = op.id">
-          <td><span class="cell-main">{{ op.id }}</span><span class="cell-sub">{{ op.salesOrderId }} · até {{ fmtDate(op.dueDate) }}</span></td>
+          <td><span class="cell-main">{{ op.id }}</span><span class="cell-sub">{{ opOrdersLabel(op) }} · até {{ fmtDate(op.dueDate) }}</span></td>
           <td>{{ store.itemLabel(op.itemId) }}<span class="cell-sub">{{ op.quantity }} un.</span></td>
           <td v-for="step in steps" :key="step" class="cell">
             <i v-if="cell(op.id, step)" class="dot" :class="cell(op.id, step)!.status" :title="`${cell(op.id, step)!.status} · ${cell(op.id, step)!.good} boas`"></i>

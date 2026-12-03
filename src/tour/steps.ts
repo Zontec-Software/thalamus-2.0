@@ -15,8 +15,8 @@ export const WELCOME_KEY = 'welcome-areas'
 export const WELCOME_TOUR: TourStep[] = [
     t(undefined, 'Bem-vindo ao Thalamus 2.0', 'O sistema se organiza em dez módulos. Cinco formam a cadeia de valor, do primeiro contato ao atendimento depois da entrega. Cinco sustentam essa cadeia: pessoas, patrimônio, finanças, gestão e a administração do sistema.'),
   t('home-blocks', 'A tela inicial é o mapa', 'Cada bloco é um módulo. O clique destaca o bloco e mostra o que cada atalho faz. O atalho abre a tela. O nome apagado é um processo previsto, ainda sem tela.'),
-  t('home-producao', 'Operações', 'Aqui ficam o planejamento, a produção, a qualidade, a expedição e a manutenção. O painel, o fluxo, a injeção e a montagem ficam na barra de módulos, depois de entrar.'),
-  t('home-engenharia', 'Engenharia', 'Produtos e estruturas ficam neste bloco. Pessoas e patrimônio estão na faixa de apoio, cada um no seu módulo.'),
+  t('home-producao', 'Operações', 'Aqui ficam o painel, o planejamento, a qualidade e a expedição. Ordens, apontamento, injeção, montagem e manutenção ficam no mapa da área, depois de entrar.'),
+  t('home-engenharia', 'Engenharia', 'Estruturação, produtos e revisões ficam neste bloco. Pessoas e patrimônio estão na faixa de apoio, cada um no seu módulo.'),
   t('search', 'Busca', 'De qualquer área, encontre pedidos, OPs, produtos, oportunidades, demandas, projetos, chamados ou pessoas. Produto e pessoa abrem a página do cadastro; o restante abre o detalhe à direita.'),
   t('role', 'Visualizar perfis', 'Só o Admin vê este seletor. Ele mostra como outro perfil enxerga a interface sem trocar a identidade real. Perfis recebem funcionalidades, não apenas módulos.'),
   t('help', 'Guia de cada tela', 'Depois de entrar numa área, cada tela explica a si mesma na primeira visita. Este botão reabre o guia.'),
@@ -32,11 +32,13 @@ export const ORDER_DRAWER_TOUR: TourStep[] = [
 /** Chave do guia para a rota: telas com id na URL compartilham um guia. */
 export function tourKey(path: string): string {
   if (path.startsWith('/produtos/item/')) return '/produtos/item'
+  if (path.startsWith('/produtos/situacao/')) return '/produtos/situacao'
+  if (path.startsWith('/revisoes/')) return '/revisoes/pedido'
   if (path.startsWith('/crm/oportunidade/')) return '/crm/oportunidade'
   if (path.startsWith('/pedidos/proposta/')) return '/pedidos/proposta'
   if (path.startsWith('/clientes/') && path.length > '/clientes/'.length) return '/clientes/ficha'
   if (path.startsWith('/postos')) return '/postos'
-  if (path.startsWith('/servicos')) return '/servicos'
+  if (path.startsWith('/estruturacao/servicos')) return '/estruturacao/servicos'
   if (path.startsWith('/parceiros')) return '/parceiros'
   if (path.startsWith('/pessoas')) return '/pessoas'
   if (path.startsWith('/area/')) return '/area'
@@ -49,8 +51,8 @@ export const PAGE_TOURS: Record<string, TourStep[]> = {
   ],
   '/': [
     t('home-blocks', 'As duas faixas', 'A cadeia de valor segue o pedido. O apoio sustenta todas as etapas. O clique no bloco mostra o detalhe de cada atalho. O nome apagado ainda não tem tela.'),
-    t('home-producao', 'Operações', 'Planejamento, ordens, apontamento, qualidade, expedição e manutenção. Painel, fluxo, injeção e montagem ficam na barra, depois de entrar.'),
-    t('home-engenharia', 'Engenharia', 'Produtos e estruturas. O catálogo de serviços fica na barra deste módulo.'),
+    t('home-producao', 'Operações', 'Painel, planejamento, qualidade e expedição. Ordens, apontamento, injeção, montagem e manutenção ficam no mapa da área.'),
+    t('home-engenharia', 'Engenharia', 'Estruturação (campos do produto e banco de serviços), Produtos e Revisões. Projetos de P&D abre por aqui.'),
   ],
   '/painel': [
     t('kpis', 'Indicadores do dia', 'Visão rápida de pedidos em carteira, riscos, eficiência e materiais críticos. Os números são calculados a partir das operações reais registradas.'),
@@ -64,45 +66,52 @@ export const PAGE_TOURS: Record<string, TourStep[]> = {
     t('flow-filter', 'Filtros e riscos', 'Filtre por cliente ou mostre apenas pedidos com risco: atraso, falta de material, parada ou retrabalho.'),
   ],
   '/tarefas': [
-    t('task-list', 'Fila de trabalho', 'Tudo o que depende de você aparece aqui, já com a ação principal. As tarefas somem quando concluídas e a próxima área é avisada automaticamente.'),
+    t('task-summary', 'O dia em quatro números', 'Para hoje, ações vencidas, demandas abertas e registros devolvidos. A vencida pede retorno primeiro.'),
+    t('task-list', 'Fila de trabalho', 'Tudo o que é seu ou do seu perfil, de qualquer área. As abas separam A fazer, Demandas, Concluídas e Ajustes de registro; o filtro de tipo mostra só os tipos presentes. Clique na linha para abrir a origem; Concluir pede a evidência.'),
     t('role', 'Visualização de perfil', 'O Admin pode conferir a interface de outro perfil sem alterar os acessos da pessoa.'),
   ],
   '/pedidos': [
-    t('orders-table', 'Um documento por linha', 'Proposta e pedido são a mesma coisa: cada versão enviada é uma linha, que segue de Enviada até Faturada. Clique para abrir a página da proposta.'),
-    t('new-proposal', 'Nova proposta', 'Escolha o cliente e os itens. A proposta já nasce enviada e ganha uma oportunidade na fase Proposta, para contar no funil.'),
+    t('orders-table', 'Um documento por linha', 'Proposta e pedido são a mesma coisa: cada versão enviada é uma linha, com a empresa, que segue de Enviada até Faturada. A busca procura em todas as colunas. Clique para abrir a página da proposta.'),
+    t('new-proposal', 'Nova proposta', 'Escolha o cliente e os itens, a data de entrega e o cenário fiscal. A validade é de 7 dias úteis. A proposta já nasce enviada e ganha uma oportunidade na fase Proposta, para contar no funil.'),
   ],
   '/pedidos/proposta': [
-    t('prop-header', 'A proposta e o pedido', 'Cliente, vendedor e a oportunidade de origem no topo. Cancelar vale em qualquer etapa e pede o motivo.'),
-    t('prop-stages', 'Etapas', 'Clique numa etapa para mudar. Aprovada cria o pedido, Em planejamento manda para Operações e Faturada gera a nota. Voltar pede justificativa.'),
+    t('prop-header', 'A proposta e o pedido', 'Número, versão e empresa no topo, com o cliente, o vendedor e a oportunidade de origem. Cancelar vale em qualquer etapa e pede o motivo.'),
+    t('prop-stages', 'Etapas', 'Clique numa etapa para mudar. Aprovada cria o pedido, Em planejamento manda para Operações e Faturada gera a nota. Voltar pede justificativa de ao menos 3 caracteres.'),
     t('prop-summary', 'Resumo', 'Total, desconto, nota fiscal e entrega prevista. A nota aparece quando a proposta chega em Faturada.'),
-    t('prop-items', 'Itens', 'Editar gera uma nova versão. Depois de Aprovada, editar cancela o pedido e reabre a oportunidade; depois do planejamento, volte a etapa ou cancele.'),
+    t('prop-items', 'Itens', 'Editar itens gera a versão seguinte, que volta para Enviada; a anterior fica Substituída. Depois de Aprovada, editar cancela o pedido e reabre a oportunidade; depois do planejamento, volte a etapa ou cancele. Com kit virtual, O que o pedido vai receber mostra os componentes e serviços antes do aceite.'),
     t('prop-transport', 'Transporte', 'Espécie e pesos vêm dos itens até alguém mudar. Transportadora e frete ficam editáveis até o cancelamento.'),
   ],
   '/clientes': [
-    t('record-list', 'Clientes', 'A busca procura em todas as colunas. Cadastro incompleto aparece na linha do cliente.'),
-    t('new-record', 'Novo parceiro', 'Pessoa jurídica consulta o CNPJ e preenche razão social, endereço e segmento.'),
+    t('record-list', 'Parceiros', 'A busca procura em todas as colunas, inclusive a empresa. Cadastro incompleto aparece na linha, com o que falta ao passar o mouse.'),
+    t('new-record', 'Novo parceiro', 'O CNPJ é consultado sozinho ao completar 14 dígitos e preenche razão social, endereço e segmento. Sem retorno, digite a razão social. A Parceria é a empresa que atende o cliente.'),
   ],
   '/clientes/ficha': [
-    t('client-header', 'Ficha do cliente', 'Classe, segmento e vendedor mudam aqui. O ticket médio sai dos pedidos faturados.'),
-    t('client-tabs', 'Abas', 'Cadastro, personalização, relação comercial e histórico.'),
+    t('client-header', 'Ficha do cliente', 'Classe (A, B ou C), segmento e vendedor mudam aqui. O ticket médio é a média das propostas aprovadas com nota fiscal.'),
+    t('client-tabs', 'Abas', 'Cadastro com os campos que faltam destacados, padrões de personalização com CNPJ, empresa e responsável, propostas e pedidos na Relação, e o histórico.'),
   ],
   '/produtos': [
-    t('product-side', 'As abas do módulo', 'Portfólio e Classificação ficam na faixa do topo. Ações reúne o que o seu perfil pode fazer agora: completar cadastro, homologar, revisar estrutura, fiscal ou mudança. O número é a quantidade dessas pendências. Ao abrir um produto, estas abas somem e as seções da ficha entram na mesma faixa.'),
-    t('product-list', 'Lista feita para milhares de produtos', 'As guias separam a vida do produto. Em criação é o cadastro ainda não liberado. A versão vigente fica em Ativos; se outra versão está em desenvolvimento, o mesmo produto também aparece em Em Revisão. Inativo só mostra quem foi inativado. O tipo, e o restante, se filtram no cabeçalho de cada coluna.'),
-    t('new-record', 'Um código por produto', 'O produto nasce em criação, com código sequencial e sem significado. O sistema avisa se já existe descrição parecida. Em criação não entra em pedido, compra nem produção.'),
+    t('product-side', 'As abas do módulo', 'Portfólio, Ações, Estoque e Ferramental ficam na faixa do topo; a classificação e os atributos estão em Estruturação › Campos. Ações reúne o que o seu perfil pode fazer agora: completar e publicar cadastro, estrutura, fiscal, pedido de revisão ou mudança. O número é a quantidade dessas pendências.'),
+    t('product-blocks', 'Três situações', 'Em criação ou revisão reúne o produto novo e o ativo com revisão aberta. Ativos são os liberados para uso. Inativos são os fora de linha ou substituídos. Clique num bloco para abrir a lista.'),
+  ],
+  '/produtos/situacao': [
+    t('product-list', 'Lista do bloco', 'Código, descrição, classe, tipo, empresa e, no bloco em revisão, o status. A busca procura em todas as colunas; filtros, colunas, ações em lote e paginação continuam valendo.'),
+    t('new-record', 'Um código por produto', 'Novo produto fica no bloco em criação ou revisão. Escolha a empresa e o tipo; o sistema avisa se já existe descrição parecida. O produto só entra em pedido, compra e produção depois de publicado.'),
   ],
   '/produtos/item': [
-    t('product-header', 'A ficha do produto', 'Foto, código, tipo, classificação e versão vigente. As etiquetas abaixo apontam pendências, como atributo obrigatório vazio ou fiscal em conflito com o Omie.'),
+    t('product-header', 'A ficha do produto', 'Foto, código, tipo, classe, empresa, situação e versão publicada. Com revisão aberta, a ficha mostra a revisão e avisa de onde ela veio.'),
+    t('product-cycle', 'Editar, publicar e inativar', 'Editar abre a revisão do produto ativo. Publicar cria a versão seguinte do cadastro inteiro. Inativar pede justificativa. O histórico mostra o antes e o depois de cada publicação.'),
     t('product-kpis', 'Indicadores clicáveis', 'Custo, saldo, lead time, roteiro, onde é usado e mudanças abertas. Cada indicador leva à seção que explica o número. No ferramental, mostram cavidades, ciclo e vida útil.'),
     t('product-layers', 'Seções na faixa do topo', 'Geral, engenharia, logística, comercial, documentos e governança ficam na mesma faixa horizontal do orçamento. Só aparecem as seções que o tipo do produto usa. O número marca o que pede ação.'),
-    t('product-attributes', 'Atributos herdados', 'Os atributos vêm da classificação. Os marcados com asterisco são obrigatórios para homologar.'),
+    t('product-attributes', 'Atributos herdados', 'Os atributos vêm da classificação. Os marcados com asterisco são obrigatórios para publicar.'),
   ],
-  '/produtos/classificacao': [
-    t('class-tree', 'Árvore e atributos', 'Selecione um nó para ver os produtos, criar filhos e definir atributos. O que é definido num nó vale para todos os nós abaixo.'),
-    t('class-attributes', 'Atributos da classe', 'Defina tipo, unidade, opções e se é obrigatório ou eixo de variação da grade. Os herdados de nós acima aparecem marcados.'),
+  '/estruturacao/campos': [
+    t('structuring-tabs', 'Estruturação', 'Campos organiza o que o produto preenche. Serviços é o banco de operações que os roteiros usam.'),
+    t('class-tree', 'Classes em árvore', 'Cada linha mostra a descrição e os atributos da classe. Selecione para ver os produtos, criar filhos e descrever. O que é definido numa classe vale para todas as de baixo.'),
+    t('class-attributes', 'Atributos da classe', 'Texto, Número, Seleção ou Booleano. Seleção pede ao menos uma opção. Vincular atributo existente traz para esta classe um atributo de outra.'),
+    t('attribute-catalog', 'Todos os atributos', 'A tabela mostra cada atributo com as opções e as classes em que vale. Editar marca e desmarca classes; classe com produto já preenchido não é desmarcada.'),
   ],
   '/produtos/acoes': [
-    t('product-actions', 'O que é seu agora', 'Cada linha é uma pendência que o perfil atual pode resolver: homologar, completar um campo, concluir estrutura, tratar fiscal, mudança ou ciclo de vida. Quem não tem a funcionalidade não vê a linha. Abra para ir direto à seção do produto.'),
+    t('product-actions', 'O que é seu agora', 'Cada linha é uma pendência que o perfil atual pode resolver: publicar, completar um campo, concluir estrutura, tratar fiscal, direcionar pedido de revisão ou conduzir mudança. Quem não tem a funcionalidade não vê a linha. Abra para ir direto ao produto ou ao pedido.'),
   ],
   '/produtos/ferramental': [
     t('tooling-list', 'Moldes e gabaritos', 'Cavidades ativas, ciclo, postos compatíveis, vida útil e dono. O ativo de manutenção é opcional: sem ele, o contador de golpes fica em zero. A barra fica vermelha acima de 85% da vida quando o ativo está vinculado.'),
@@ -126,11 +135,14 @@ export const PAGE_TOURS: Record<string, TourStep[]> = {
     t('person-role', 'Vínculo e trajetória', 'A ficha mostra a posição que a pessoa ocupa. O cargo é o dessa vaga e se troca no organograma. O salário é o do cargo. Mudar de posição tem data e não mexe no acesso.'),
     t('person-access', 'A conta, não o catálogo', 'Os perfis são os da Gestão de acesso, por empresa. Eles definem o que a pessoa vê. A conta Google é criada aqui, com o e-mail confirmado, e suspensa na data do desligamento. A senha não aparece.'),
   ],
-  '/servicos': [
-    t('service-idea', 'Um cadastro, vários usos', 'Venda, ordem de serviço e roteiro podem valer juntos. O local não define quem executa.'),
-    t('new-record', 'Novo serviço', 'A página pede os usos, o local e quem executa. Terceirizado só grava com o datasheet. A categoria oficial ainda não foi definida.'),
-    t('record-list', 'A lista abre a página', 'Clique num serviço para abrir a página dele, com as abas Cadastro, Uso e Histórico. A seta volta para a lista.'),
-    t('service-form', 'Cadastro', 'Equipe própria pede setor e instrução. Venda ou ordem de serviço abre preço e cenário fiscal, sem lista e sem cálculo.'),
+  '/estruturacao/servicos': [
+    t('production-definitions', 'Definições de produção', 'Setores, subsetores e etapas posicionam cada serviço. Nome repetido é recusado sem olhar acento. Remover leva junto o que está abaixo, e serviço em uso bloqueia.'),
+    t('service-idea', 'Banco de serviços', 'Um cadastro serve à venda, à ordem de serviço e ao roteiro. O tempo real sai das OPs concluídas.'),
+    t('new-record', 'Novo serviço', 'Setor, subsetor, etapa e operação. O sistema avisa serviço parecido. O tempo padrão e os produtos entram depois, na edição.'),
+    t('service-table', 'Pendências primeiro', 'Sem instrução, sem tempo padrão e tempo real divergente (mais de 10 s) vêm no topo. A busca entende "sem instrução" e "sem tempo". Colunas acrescenta código, usos, executor, produtos e situação.'),
+    t('record-list', 'A lista abre o serviço', 'Clique num serviço para ver avisos, histórico e a instrução. Editar serviço muda a cadeia, o tempo e os produtos; produto retirado pede escolha: excluir dele ou gerar serviço novo.'),
+    t('service-instruction', 'Instrução técnica', 'Passos numerados, com imagens. Cada gravação é uma versão nova e chega aos produtos pela versão em rascunho.'),
+    t('service-form', 'Cadastro', 'Usos, local, quem executa, preço e cenário fiscal. Terceirizado só grava com o datasheet.'),
     t('service-usage', 'Uso', 'Propostas, demandas e as revisões de roteiro. Alterar abre um rascunho no produto e não troca ordem já criada.'),
   ],
   '/postos': [
@@ -153,17 +165,14 @@ export const PAGE_TOURS: Record<string, TourStep[]> = {
     t('demand-links', 'Origem, categoria e período', 'A origem abre a OP, o chamado ou o projeto. O pedido e o orçamento mostram a categoria, o mês e o saldo que esta demanda consome.', 'demand'),
   ],
   '/crm': [
-    t('crm-areas', 'Painel e CRM', 'O menu tem Painel, CRM, Pedidos e Clientes. Aqui no Painel você alterna entre Resumo, Faturamento e Canais; a supervisão também vê Equipe. O CRM abre direto nas oportunidades e Minhas tarefas fica no botão do topo. Trilha, solução, vendedor e grupo, à direita, filtram as telas.'),
-    t('crm-goal', 'Meta é faturamento', 'O realizado vem das notas fiscais do Omie por competência: só nota autorizada, conciliada, sem duplicata nem intercompany e até a data de corte. A meta só vale depois de aprovada por outra pessoa. Sem conciliação aparece como tal, nunca como zero.'),
-    t('crm-week', 'Minha semana', 'Quatro indicadores do seu perfil, de segunda a domingo. A semana é verde com três deles. Registro em conferência ou devolvido não conta até a supervisão decidir ou você corrigir.'),
-    t('crm-attention', 'Precisa de atenção', 'Oportunidades sem status, sem próxima ação ou com fechamento vencido. Clique para abrir a ficha e resolver.'),
+    t('crm-company', 'Empresa', 'O Painel começa na empresa padrão. Todas as empresas soma as ativas. Funil, temperatura e lista seguem a empresa escolhida.'),
+    t('crm-goal', 'Meta é faturamento', 'O realizado vem das notas fiscais do Omie por competência: só nota autorizada, conciliada, sem duplicata nem intercompany e até a data de corte. Cada empresa tem a sua meta, que só vale depois de aprovada por outra pessoa. Definir metas abre os doze meses; mês que já passou fica congelado.'),
+    t('crm-solutions', 'Soluções Zontec', 'MRR estimado em aberto, implantação em aberto e MRR contratado. Aparece com Todas as empresas ou Zontec.'),
+    t('crm-attention', 'Oportunidades', 'Só as abertas, com a pendência: ação vencida, sem próxima ação, sem responsável ou em dia. Clique na linha para ver status, tempo em aberto, valor e próxima ação.'),
   ],
   '/crm/oportunidades': [
     t('record-list', 'Todas as oportunidades', 'Uma pesquisa só, em qualquer coluna ou situação. Cada linha mostra a descrição do negócio, o ticket, o cliente, a fase e a temperatura. Clique abre um cartão com flag, ticket, CAC e a última atualização. Abrir oportunidade entra na ficha.'),
     t('new-record', 'Nova oportunidade', 'Abre uma conversa com o assistente: conte o negócio por texto ou áudio, e ele acha o cliente, preenche a oportunidade e pergunta só o que faltar. Dá para minimizar a conversa sem perdê-la. Nesta demonstração as respostas são de exemplo.'),
-  ],
-  '/crm/funil': [
-    t('crm-funnel', 'Quadro por trilha', 'Produtos Roboflex e Soluções Zontec têm fases diferentes; escolha a trilha no filtro. Cada coluna soma o MRR da fase. Avançar move uma fase. Conquista só vem pelo aceite da proposta. Clique no cartão para abrir a ficha.'),
   ],
   '/crm/faturamento': [
     t('crm-billing', 'Faturamento do mês', 'Meta aprovada, realizado, diferença e unidades (MRR, Implantação e Venda avulsa). Conquista contratada é outra conta e não entra aqui.'),
@@ -173,21 +182,18 @@ export const PAGE_TOURS: Record<string, TourStep[]> = {
     t('crm-channels', 'Canais', 'Atendimentos com prazo de resposta, pedidos de marketplace e parceiros. O pedido de canal só se liga a atendimento do mesmo cliente e canal, e o dono da conta não muda.'),
   ],
   '/crm/equipe': [
-    t('crm-team', 'Equipe', 'Semana de cada vendedor, evidências para validar ou devolver (com motivo), triagem da carteira e a régua por perfil com vigência. Ninguém valida o próprio registro.'),
-  ],
-  '/crm/agenda': [
-    t('crm-agenda', 'Agenda comercial', 'As próximas ações de todas as oportunidades, das atrasadas às dos próximos dias. Reunião mostra de quem é a agenda. Concluir marca a atividade como feita; a linha abre a ficha em Ações.'),
+    t('crm-team', 'Equipe', 'Semana de cada vendedor, evidências para validar ou devolver (com motivo), triagem da carteira (com as pendências da importação do CRM anterior) e a régua por perfil com vigência. Ninguém valida o próprio registro.'),
   ],
   '/crm/oportunidade': [
-    t('opp-header', 'Ficha da oportunidade', 'Cliente, vendedor e empresa no topo, com os alertas abertos. Criar proposta monta o rascunho com os produtos de interesse. Marcar como perdida pede o motivo e recusa as propostas abertas.'),
+    t('opp-header', 'Ficha da oportunidade', 'Cliente, vendedor e empresa no topo, com os alertas abertos. Nova proposta monta a proposta com os produtos de interesse; uma segunda proposta vira a versão seguinte. Perder oportunidade pede o motivo e cancela as propostas abertas; ganha ou perdida, a oportunidade fica travada.'),
     t('opp-stages', 'A fase anda com o trabalho', 'Clique numa fase para avançar ou voltar. Conquista não é um clique: a oportunidade só é conquistada quando o cliente aceita a proposta. Na trilha Zontec, depois de Conquistado, Iniciar implantação abre a última fase.'),
     t('opp-discovery', 'Discovery', 'Escopo, dor, decisor e prazo ficam aqui, com as soluções de interesse. Sem o Discovery completo a oportunidade Zontec não passa para Cálculo de custo.'),
     t('opp-mcp', 'Registrar pelo ChatGPT', 'Simulação: o registro vem do ChatGPT por MCP. Repetir a mesma chave não duplica, e uma tarefa existente é concluída em vez de criar outra. O autor aparece como ChatGPT via MCP.'),
     t('opp-kpis', 'Apresentação', 'Temperatura, ticket, MRR, CAC e previsão ficam na apresentação e podem ser editados. O status aceita texto ou o áudio simulado.'),
-    t('opp-tabs', 'Dados e histórico', 'Dados traz cliente, contato, vendedor, tipo, origem, vertical e a motivação. As propostas mostram número, valor e se estão aprovadas, em análise ou canceladas. Ações reúne tarefa, reunião, demanda, e-mail, ligação, PAP e produto no mesmo campo. O histórico fica na outra subtela.'),
+    t('opp-activities', 'Ações', 'Tarefa, reunião (com pauta), visita, ligação, e-mail, demanda, PAP e projeto no mesmo campo. Demanda vai a Suprimentos com o preço do catálogo e soma no CAC; PAP vai à Engenharia; projeto vira pedido de avaliação para a Gestão. Cada uma aparece com código, prazo e situação.'),
     t('opp-proposals', 'Propostas', 'As propostas da oportunidade ficam aqui, em andamento, aceitas e recusadas. A validade vencida aparece em vermelho para cobrar retorno. A proposta aceita leva ao pedido de venda que ela gerou.', 'close'),
     t('prop-actions', 'Enviar, aceitar ou recusar', 'Enviar mantém a oportunidade em Proposta. Cliente aceitou cria o pedido de venda no Thalamus, com todas as linhas de produto, e a oportunidade fica ganha. Recusar registra o motivo.', 'proposal'),
-    t('prop-items', 'Itens, desconto e condições', 'Produtos e serviços na mesma proposta. Em rascunho, quantidade e preço são editáveis e o desconto vai até 15%. Pagamento, cenário fiscal, validade e entrega sugerida ficam nas condições, e o transporte vem logo abaixo. A mesma ficha segue como pedido até a nota.', 'proposal'),
+    t('prop-items', 'Itens, desconto e condições', 'Produtos e serviços na mesma proposta. Em rascunho, quantidade e preço são editáveis e o desconto vai até 15%. Com kit virtual, O que o pedido vai receber mostra os componentes, os serviços e o preço rateado, e o motivo se o aceite for recusado. Pagamento, cenário fiscal, validade e entrega sugerida ficam nas condições, e o transporte vem logo abaixo. A mesma ficha segue como pedido até a nota.', 'proposal'),
   ],
   '/assistencia': [
     t('record-list', 'Chamados de campo', 'Cada linha é um chamado ligado a um pedido. Clique para abrir a ficha com garantia, técnico, peças e cobrança.', 'close'),
@@ -197,6 +203,7 @@ export const PAGE_TOURS: Record<string, TourStep[]> = {
     t('tech-trace', 'Rastreio até a OP', 'Pedido, ordem de produção, revisão, número de série, não conformidade e demandas de peça. Cada linha abre o registro de origem.', 'technical'),
   ],
   '/projetos': [
+    t('project-requests', 'Avaliações do Comercial', 'Projeto pedido numa oportunidade chega aqui Em análise. Aprovar escolhe o responsável e cria o projeto; recusar pede o motivo. Quem pediu não decide.', 'close'),
     t('project-gantt', 'Portfólio no tempo', 'A barra é o prazo, o preenchimento é o avanço físico, a bandeira é o marco e a linha laranja é hoje. Clique numa linha para abrir o projeto.', 'close'),
     t('record-list', 'O projeto junta tudo', 'Marcos, demandas, compras e orçamento ficam na mesma ficha. O guia entra nela agora.', 'close'),
     t('new-record', 'Novo projeto', 'O tipo escolhido cria os marcos padrão. O valor informado entra no orçamento anual de P&D e cria uma previsão rastreável do projeto.', 'close'),
@@ -223,9 +230,17 @@ export const PAGE_TOURS: Record<string, TourStep[]> = {
     t('dre-statement', 'O demonstrativo', 'Receita, custos, EBITDA e lucro do período, orçado e realizado. O investimento fica separado e não entra no lucro.', 'close'),
     t('dre-reading', 'Leitura do período', 'As frases saem dos mesmos números da tabela: meta de receita, consumo de custos, EBITDA e o setor que mais gastou.', 'close'),
   ],
-  '/programacao': [
-    t('capacity', 'Carga por recurso', 'A ocupação de cada injetora e célula de montagem é calculada pelo tempo padrão das operações programadas.'),
-    t('schedule-grid', 'Programação da semana', 'Cada bloco é uma OP no recurso e no dia programados. Clique para reprogramar: o tablet do posto recebe a nova sequência na hora.'),
+  '/planejamento': [
+    t('planning-tabs', 'Propostas e Fábrica', 'Propostas lista o que precisa virar OP. Fábrica mostra as áreas de produção com as pessoas e o calendário das OPs.'),
+    t('planning-table', 'Linhas em planejamento', 'Cada linha é um produto de uma proposta em "Em planejamento", já com pedido e reserva. O planejador gera a OP à mão, um produto por vez. Juntar une a linha à de baixo do mesmo produto e da mesma empresa; separar desfaz. Falta material e Falta roteiro bloqueiam o envio. Clique na linha para ver a estrutura, o tratamento do componente em falta e o roteiro.'),
+    t('planning-new', 'Nova produção', 'Produção para estoque, lote piloto ou produção assistida, sem proposta. A quantidade fica editável na tabela até a OP.'),
+  ],
+  '/planejamento/fabrica': [
+    t('factory-areas', 'Áreas de produção', 'Cada área é um subsetor de produção da Estruturação, com as pessoas de Pessoas. A capacidade do dia é pessoas × 8 h. Cada pessoa fica numa área só.'),
+    t('factory-calendar', 'Calendário de produção', 'As OPs aparecem na área e nos dias em que cada etapa do roteiro cai. Clique no cartão para ver a OP e mudar início e fim; a mudança entra no histórico.'),
+  ],
+  '/capacidade': [
+    t('capacity-panel', 'Painel de capacidade', 'Um cartão por área com a ocupação dos cinco dias da semana. Vermelho é distúrbio (acima de 100%), amarelo atenção, verde bem planejado e salmão ociosidade. Clique na barra para ver as OPs do dia.'),
   ],
   '/ordens': [
     t('op-filters', 'Filtros por situação', 'Separe as OPs aguardando material, prontas para separação, em produção ou em inspeção.'),
@@ -252,11 +267,12 @@ export const PAGE_TOURS: Record<string, TourStep[]> = {
     t('assembly-matrix', 'Matriz OP × etapa', 'Mostra em que etapa do roteiro cada OP de montagem está. A cor indica se a etapa está concluída, em execução, parada ou aguardando.'),
   ],
   '/qualidade': [
-    t('inspections', 'Inspeção final', 'Lotes que terminaram a montagem aguardam inspeção. A aprovação libera para a expedição; a reprovação abre uma não conformidade e envia o lote para retrabalho.'),
-    t('nc-table', 'Não conformidades', 'Registro de problemas com causa e ação corretiva, ligado à OP e ao pedido.'),
+    t('inspections', 'Inspeção inicial e final', 'Toda OP de montagem, em três blocos: não iniciou, em andamento e concluída. Clique na OP para registrar a inspeção com o checklist do produto. Ressalva só libera como extraordinária, com motivo; a final aprovada reserva o lote para a expedição.'),
+    t('nc-table', 'Não conformidades', 'A reprovação final abre a não conformidade e o retrabalho. Aqui ficam a causa e a ação corretiva, ligadas à OP e ao pedido.'),
   ],
   '/expedicao': [
-    t('shipping-list', 'Conferência e expedição', 'Confira os volumes e escolha a transportadora. A lista traz os parceiros com esse papel ativo, mais a retirada pelo cliente. O Omie emite a NF-e e o pedido é marcado como faturado automaticamente.'),
+    t('shipping-summary', 'Resumo das propostas', 'Coletadas, aguardando coleta e para embalagem. O clique abre a lista com a data e a nota fiscal.'),
+    t('shipping-board', 'Saídas da semana', 'Um cartão por proposta no dia da saída. Verde está embalada, amarelo pronta para embalar e vermelho ainda tem produto sem saldo. Abra o cartão para embalar, pesar e registrar a coleta; sem saldo em todos os produtos, o embarque sai parcial e o restante fica para depois.'),
   ],
   '/manutencao': [
     t('maintenance-list', 'Ordens e previsão', 'Corretivas e preventivas mostram custo estimado, categoria e mês. Esses dados criam a previsão orçamentária. A máquina fica bloqueada para produção até a liberação.'),
@@ -272,10 +288,19 @@ export const PAGE_TOURS: Record<string, TourStep[]> = {
     t('permissions', 'Perfis por funcionalidade', 'Crie perfis reutilizáveis e marque ações de negócio, como gerir orçamento ou liberar saldo. Atribua vários perfis a uma pessoa; as permissões se somam.'),
   ],
   '/revisoes': [
-    t('record-list', 'Versões aguardando decisão', 'Estrutura e roteiro mudam por versão. Cada linha mostra quem elaborou e o checklist. Quem elaborou não libera: a decisão é de outra pessoa, e rejeitar exige motivo.'),
+    t('pap-requests', 'Pedidos de revisão', 'Toda revisão de produto começa aqui. Novo pedido pede origem, título e fim previsto. O pedido fica em avaliação até ser direcionado.'),
+    t('pap-records', 'Registros de revisão', 'Pedidos aceitos ficam em andamento até a conclusão; os recusados vão para o fim, com o retorno da recusa.'),
+    t('pap-products', 'Produtos em revisão', 'Produtos em criação ou com revisão aberta, com a origem de cada revisão.'),
+  ],
+  '/revisoes/pedido': [
+    t('pap-header', 'O pedido', 'Nome e fim previsto mudam enquanto o pedido está aberto. A origem leva ao documento que pediu a revisão.'),
+    t('pap-scope', 'Escopo', 'Escreva o que será revisado ou use Compilar com IA para montar o texto a partir da oportunidade.'),
+    t('pap-direct', 'Direcionar', 'Aceitar abre a mudança de engenharia com os produtos do pedido. Recusar exige o retorno da recusa.'),
+    t('pap-tasks', 'Tarefas', 'Cada tarefa tem responsável e prazo e aparece em Minhas tarefas dele. Concluir o registro exige a mudança encerrada e as tarefas concluídas.'),
+    t('pap-change', 'Mudança ligada', 'Conduza a mudança aqui: abra a revisão de cada produto e implemente para publicar todos juntos.'),
   ],
   '/pd': [
-    t('new-record', 'Novo projeto de P&D', 'O projeto nasce com escopo P&D, prioridade e marcos. O item novo ganha código provisório e fica bloqueado para venda até a estrutura ser liberada.'),
+    t('new-record', 'Novo projeto de P&D', 'O projeto nasce com escopo P&D, prioridade e marcos. O item novo ganha código provisório e só entra em venda depois de publicado.'),
     t('record-list', 'Projetos em andamento', 'Clique no projeto para ver marcos, orçamento, resultado e entregáveis.'),
   ],
   '/recebimento': [

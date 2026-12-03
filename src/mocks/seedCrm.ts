@@ -3,7 +3,7 @@ import type { ErpState } from '../domain/engine'
 import { addDays, today } from '../domain/engine'
 import { profileCode } from '../domain/access'
 import type {
-  ChannelCase, CrmActivity, EffortKind, EffortRecord, EffortReview, Opportunity, PartnerOwnership, SaleInvoice, SalesOrder,
+  ChannelCase, CommercialClass, CrmActivity, EffortKind, EffortRecord, EffortReview, Opportunity, PartnerOwnership, SaleInvoice, SalesOrder,
 } from '../types/domain'
 
 /**
@@ -50,9 +50,9 @@ export function seedCrmRoutine(s: ErpState) {
 
   /* Carteira: classe e responsável por vigência. Dois clientes ativos ficam para a triagem. */
   const owned = (ownerId: string): PartnerOwnership[] => [{ ownerId, since: '2026-01-01', by: 'Roberto Pires' }]
-  const portfolio: Record<string, { commercialClass: 'A1' | 'A2' | 'B' | 'A classificar'; ownerId?: string }> = {
-    c1: { commercialClass: 'A1', ownerId: 'u12' }, c2: { commercialClass: 'A2', ownerId: 'u12' }, c3: { commercialClass: 'B', ownerId: 'u12' },
-    c5: { commercialClass: 'A1', ownerId: 'u12' }, c6: { commercialClass: 'A2', ownerId: 'u22' }, c4: { commercialClass: 'A classificar' }, c7: { commercialClass: 'A classificar' },
+  const portfolio: Record<string, { commercialClass?: CommercialClass; ownerId?: string }> = {
+    c1: { commercialClass: 'A', ownerId: 'u12' }, c2: { commercialClass: 'A', ownerId: 'u12' }, c3: { commercialClass: 'C', ownerId: 'u12' },
+    c5: { commercialClass: 'A', ownerId: 'u12' }, c6: { commercialClass: 'B', ownerId: 'u22' }, c4: {}, c7: {},
   }
   for (const [id, entry] of Object.entries(portfolio)) {
     const partner = s.partners.find(candidate => candidate.id === id)
@@ -102,7 +102,7 @@ export function seedCrmRoutine(s: ErpState) {
 
   /* Oportunidades: trilha Soluções, recompra e registro via ChatGPT */
   const solution = (input: Partial<Opportunity> & Pick<Opportunity, 'id' | 'partnerId' | 'title' | 'stage' | 'value' | 'mrr' | 'solutionIds'>): Opportunity => ({
-    tenantId: ROBOFLEX, ownerId: 'u23', funnel: 'Soluções', temperature: 'Morno', probability: 20, nextAction: 'Agendar diagnóstico', expectedClose: addDays(today(), 45),
+    tenantId: ROBOFLEX, companyId: 'EMP-2', ownerId: 'u23', funnel: 'Soluções', temperature: 'Morno', probability: 20, nextAction: 'Agendar diagnóstico', expectedClose: addDays(today(), 45),
     source: 'Prospecção', contact: 'Responsável', segment: 'Indústria', dealType: 'Recorrente', createdAt: addDays(today(), -20) + 'T10:00:00.000Z', activities: [], ...input,
   })
   const probability: Record<string, number> = { Prospecção: 10, Discovery: 25, 'Cálculo de custo': 40, Demonstração: 55, Proposta: 70, Conquistado: 100, Implantação: 100 }
@@ -131,7 +131,7 @@ export function seedCrmRoutine(s: ErpState) {
   ]
   for (const entry of zontec) entry.probability = probability[entry.stage] ?? entry.probability
   const legacyZontec = s.opportunities.find(entry => entry.id === 'OPP-26046')
-  if (legacyZontec) legacyZontec.ownerId = 'u23'
+  if (legacyZontec) Object.assign(legacyZontec, { ownerId: 'u23', companyId: 'EMP-2' })
   s.opportunities.push(...zontec)
 
   const recompra = (id: string, daysAgo: number, done: boolean, completedAgo?: number): CrmActivity => ({
@@ -157,11 +157,14 @@ export function seedCrmRoutine(s: ErpState) {
     effort('u12', ROBOFLEX, 'meeting', 1, 'c5', 'O pátio aprovou o encaixe do coletor e pediu orçamento para 60 unidades.', { activityId: 'act-mcp-1', opportunityId: 'OPP-26043', source: 'OPP-26043:act-mcp-1:done' })
   }
 
-  /* Meta do tenant, aprovada por outra pessoa. */
+  /* Meta por empresa, aprovada por outra pessoa. A da Locações foi gravada e aguarda aprovação. */
   const year = Number(today().slice(0, 4))
   const monthly = (total: number) => Array.from({ length: 12 }, () => total / 12)
+  const approved = { savedBy: 'Lucas Lima', approvedBy: 'Marina Souza', approvedAt: `${year}-01-10T12:00:00.000Z`, cutoffDay: 28 }
   s.salesGoals = [
-    { tenantId: ROBOFLEX, year, amount: 7_560_000, monthlyAmounts: monthly(7_560_000), savedBy: 'Lucas Lima', approvedBy: 'Marina Souza', approvedAt: `${year}-01-10T12:00:00.000Z`, cutoffDay: 28 },
+    { tenantId: ROBOFLEX, companyId: 'EMP-1', year, amount: 6_360_000, monthlyAmounts: monthly(6_360_000), ...approved },
+    { tenantId: ROBOFLEX, companyId: 'EMP-2', year, amount: 1_200_000, monthlyAmounts: monthly(1_200_000), ...approved },
+    { tenantId: ROBOFLEX, companyId: 'EMP-3', year, amount: 360_000, monthlyAmounts: monthly(360_000), savedBy: 'Lucas Lima', cutoffDay: 28 },
   ]
 
   /* Canais: pedidos de marketplace do dono Larissa, atendimentos e notas ligadas ao pedido. */
@@ -186,6 +189,27 @@ export function seedCrmRoutine(s: ErpState) {
   s.channelCases.push(...cases)
   s.counters['AT-CAN'] = cases.length
 
+  /* Importação do CRM anterior: duas oportunidades entraram sem vendedor e aguardam a triagem da carteira. */
+  const imported = (id: string, partnerId: string, title: string, value: number, legacyId: string): Opportunity => ({
+    id, tenantId: ROBOFLEX, companyId: 'EMP-1', partnerId, title, ownerId: '', stage: 'Qualificação', temperature: 'Morno', value, mrr: 0, probability: 20,
+    nextAction: 'Definir o vendedor e retomar o contato', expectedClose: addDays(today(), 30), source: 'CRM anterior', segment: 'Indústria', dealType: 'Venda',
+    statusNote: `Importada do CRM anterior (${legacyId}).`, createdAt: ago(6) + 'T09:00:00.000Z', activities: [],
+  })
+  s.opportunities.push(
+    imported('OPP-26060', 'c3', 'Cases para tablets do campo', 12600, 'CRM-ANT-4410'),
+    imported('OPP-26061', 'c7', 'Reposição de bases adesivas', 3900, 'CRM-ANT-4417'),
+  )
+  s.legacyImportIssues = [
+    {
+      id: 'LII-1', tenantId: ROBOFLEX, companyId: 'EMP-1', legacyId: 'CRM-ANT-4410', opportunityId: 'OPP-26060', kind: 'owner_missing',
+      detail: 'O registro não informava o vendedor.', createdAt: ago(6) + 'T09:00:00.000Z',
+    },
+    {
+      id: 'LII-2', tenantId: ROBOFLEX, companyId: 'EMP-1', legacyId: 'CRM-ANT-4417', opportunityId: 'OPP-26061', kind: 'owner_unknown', givenOwnerId: '87', givenOwnerName: 'Paulo Antunes',
+      detail: 'O vendedor 87 (Paulo Antunes) não existe no diretório de usuários.', createdAt: ago(6) + 'T09:00:00.000Z',
+    },
+  ]
+
   /* Faturamento por competência: nota duplicada, cancelada, devolvida, intercompany e sem conciliação ficam de fora. */
   const note = (id: string, tenantId: string, month: string, day: string, amount: number, extra: Partial<SaleInvoice> = {}): SaleInvoice => ({
     id, tenantId, fiscalKey: `3126${id.replace(/\D/g, '').padStart(8, '0')}`, number: id.replace(/\D/g, ''), partnerId: 'c1', issuedAt: `${month}-${day}`, amount,
@@ -205,7 +229,8 @@ export function seedCrmRoutine(s: ErpState) {
     note('NF4201', ROBOFLEX, current, early(current), 150_000),
     note('NF4202', ROBOFLEX, current, early(current), 80_000, { partnerId: 'c2', reconciled: false }),
     note('NF4203', ROBOFLEX, current, early(current), 31_000, { partnerId: 'c6', ownerId: 'u22', salesOrderId: 'PV-ML-2202' }),
-    note('NF5301', ROBOFLEX, last, '06', 38_000, { partnerId: 'c2', unit: 'MRR', ownerId: 'u23' }),
-    note('NF5302', ROBOFLEX, last, '08', 90_000, { partnerId: 'c5', unit: 'Implantação', ownerId: 'u23' }),
+    note('NF5301', ROBOFLEX, last, '06', 38_000, { partnerId: 'c2', unit: 'MRR', ownerId: 'u23', companyId: 'EMP-2' }),
+    note('NF5302', ROBOFLEX, last, '08', 90_000, { partnerId: 'c5', unit: 'Implantação', ownerId: 'u23', companyId: 'EMP-2' }),
+    note('NF5303', ROBOFLEX, current, early(current), 24_000, { partnerId: 'c4', unit: 'MRR', ownerId: 'u23', companyId: 'EMP-2' }),
   ]
 }

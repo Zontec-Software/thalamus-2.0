@@ -1,10 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ChevronLeft, ChevronRight, RotateCcw, Trash2 } from 'lucide-vue-next'
+import { Archive, ChevronLeft, ChevronRight, Eye, History, Pencil, RotateCcw, Send, Trash2, Undo2 } from 'lucide-vue-next'
+import BaseModal from '../../components/BaseModal.vue'
 import CrumbBack from '../../components/CrumbBack.vue'
+import EmpresaBadge from '../../components/EmpresaBadge.vue'
 import StatusBadge from '../../components/StatusBadge.vue'
-import { ITEM_TYPE_LABEL, catalogOf, classLabel, hasRouting, isTooling, itemFlags, layersOf, missingAttributes, references } from '../../domain/catalog'
+import {
+  BLOCK_LABEL, ITEM_TYPE_LABEL, catalogOf, classLabel, hasRouting, isTooling, itemFlags, layersOf, lockedBlocks, missingAttributes, publicationIssues, references, situationLabel,
+} from '../../domain/catalog'
 import { hasFullAccess } from '../../domain/access'
 import { mainPhoto } from '../../domain/catalogExtensions'
 import { costBreakdown, parentsOf, toolLife, toolUsers } from '../../domain/engineering'
@@ -13,13 +17,15 @@ import { useErpStore } from '../../stores/erp'
 import { useUiStore } from '../../stores/ui'
 import { fmtCurrency, fmtNumber } from '../../utils/format'
 import ReasonModal from './ReasonModal.vue'
-import { FLAG_TONE, LIFE_TONE } from './shared'
+import ProductHistory from './ProductHistory.vue'
+import { FLAG_TONE, SITUATION_TONE } from './shared'
 import AuditTab from './tabs/AuditTab.vue'
 import ChangesTab from './tabs/ChangesTab.vue'
 import CommercialTab from './tabs/CommercialTab.vue'
 import CoreTab from './tabs/CoreTab.vue'
 import CostTab from './tabs/CostTab.vue'
 import FiscalTab from './tabs/FiscalTab.vue'
+import InspectionTab from './tabs/InspectionTab.vue'
 import LifecycleTab from './tabs/LifecycleTab.vue'
 import MediaTab from './tabs/MediaTab.vue'
 import PackagingTab from './tabs/PackagingTab.vue'
@@ -29,9 +35,9 @@ import StructureTab from './tabs/StructureTab.vue'
 import ToolingTab from './tabs/ToolingTab.vue'
 import UsageTab from './tabs/UsageTab.vue'
 
-type Section = 'nucleo' | 'manufatura' | 'custos' | 'ferramental' | 'mudancas' | 'uso' | 'estoque' | 'embalagem' | 'comercial' | 'fiscal' | 'midia' | 'projetos' | 'ciclo' | 'auditoria'
+type Section = 'nucleo' | 'manufatura' | 'inspecao' | 'custos' | 'ferramental' | 'mudancas' | 'uso' | 'estoque' | 'embalagem' | 'comercial' | 'fiscal' | 'midia' | 'projetos' | 'ciclo' | 'auditoria'
 const SECTION_COMPONENT: Record<Section, Component> = {
-  nucleo: CoreTab, manufatura: StructureTab, custos: CostTab, ferramental: ToolingTab, mudancas: ChangesTab, uso: UsageTab,
+  nucleo: CoreTab, manufatura: StructureTab, inspecao: InspectionTab, custos: CostTab, ferramental: ToolingTab, mudancas: ChangesTab, uso: UsageTab,
   estoque: StockTab, embalagem: PackagingTab, comercial: CommercialTab, fiscal: FiscalTab, midia: MediaTab, projetos: ProjectsTab,
   ciclo: LifecycleTab, auditoria: AuditTab,
 }
@@ -41,8 +47,25 @@ const ui = useUiStore()
 const route = useRoute()
 const router = useRouter()
 
-const item = computed(() => store.state.items.find(entry => entry.id === route.params.id))
+/** O produto publicado (`live`) e o que a página mostra: a revisão aberta, salvo quando se pede a versão publicada. */
+const live = computed(() => store.state.items.find(entry => entry.id === route.params.id))
+const showPublished = computed(() => route.query.versao === 'publicada')
+const item = computed(() => {
+  const entry = live.value
+  if (!entry?.draft || showPublished.value) return entry
+  return { ...entry.draft, stock: entry.stock, lots: entry.lots, bom: entry.bom, routing: entry.routing, currentRevisionId: entry.currentRevisionId, revision: entry.revision }
+})
 const catalog = computed(() => item.value ? catalogOf(item.value) : undefined)
+const liveCatalog = computed(() => live.value ? catalogOf(live.value) : undefined)
+const working = computed(() => !!item.value && catalog.value?.lifecycle === 'Em criação ou revisão')
+const situation = computed(() => liveCatalog.value?.deletedAt ? 'Excluído' : item.value ? situationLabel(item.value) : '')
+const issues = computed(() => working.value && item.value ? publicationIssues(store.state, item.value) : [])
+const locks = computed(() => item.value ? lockedBlocks(item.value.type).map(block => BLOCK_LABEL[block]) : [])
+const canCycle = computed(() => store.can('produtos.ciclo.gerir') && !liveCatalog.value?.deletedAt)
+const origin = computed(() => catalog.value?.revisionOrigin)
+function viewPublished(on: boolean) {
+  router.replace({ query: { ...route.query, versao: on ? 'publicada' : undefined } })
+}
 const openChanges = computed(() => item.value ? store.state.engineeringChanges.filter(change => change.itemIds.includes(item.value!.id) && change.stage !== 'Implementada' && change.stage !== 'Recusada') : [])
 const parents = computed(() => item.value ? parentsOf(store.state, item.value.id) : [])
 
@@ -53,11 +76,11 @@ const groups = computed<{ label: string; links: SectionLink[] }[]>(() => {
   const has = (layer: Parameters<typeof layers.includes>[0]) => layers.includes(layer)
   const physical = catalog.value.nature === 'Bem'
   const missing = missingAttributes(store.state, item.value).length
-  const pendingKeys = catalog.value.keyChanges.filter(change => change.status === 'Pendente').length
   const result: { label: string; links: (SectionLink | false)[] }[] = [
     { label: 'Identificação', links: [{ id: 'nucleo', label: 'Geral e atributos', count: missing || undefined, alert: missing > 0 }] },
     { label: 'Engenharia', links: [
       has('manufatura') && { id: 'manufatura', label: hasRouting(item.value) ? 'Estrutura e roteiro' : 'Estrutura' },
+      physical && { id: 'inspecao', label: 'Parâmetros de inspeção', count: catalog.value.inspectionSteps.length || undefined },
       has('ferramental') && { id: 'ferramental', label: 'Ferramental' },
       (has('manufatura') || isTooling(item.value)) && physical && { id: 'custos', label: 'Custos' },
       { id: 'mudancas', label: 'Mudanças', count: openChanges.value.length || undefined, alert: openChanges.value.length > 0 },
@@ -76,7 +99,7 @@ const groups = computed<{ label: string; links: SectionLink[] }[]>(() => {
       has('projetos') && { id: 'projetos', label: 'Projetos', count: catalog.value.projectLinks.length || undefined },
     ] },
     { label: 'Governança', links: [
-      { id: 'ciclo', label: 'Ciclo e aprovações', count: pendingKeys || undefined, alert: pendingKeys > 0 },
+      { id: 'ciclo', label: 'Ciclo e versões', count: issues.value.length || undefined, alert: issues.value.length > 0 },
       { id: 'auditoria', label: 'Auditoria', count: catalog.value.audit.length },
     ] },
   ]
@@ -130,8 +153,23 @@ watch([allLinks, section], () => nextTick(() => { revealTab(); measureTabs() }))
 
 const flags = computed(() => item.value ? itemFlags(store.state, item.value) : [])
 const photo = computed(() => item.value ? mainPhoto(item.value) : undefined)
-const canDelete = computed(() => !!catalog.value && !catalog.value.deletedAt && (catalog.value.lifecycle === 'Em criação' || catalog.value.lifecycle === 'Inativo'))
+const canDelete = computed(() => !!liveCatalog.value && !liveCatalog.value.deletedAt && !live.value?.draft && ((liveCatalog.value.lifecycle === 'Em criação ou revisão' && !liveCatalog.value.publishedVersion) || liveCatalog.value.lifecycle === 'Inativo'))
 const deleting = ref(false)
+const inactivating = ref(false)
+const historyOpen = ref(false)
+const photoOpen = ref(false)
+function openRevision() {
+  if (live.value && store.openItemRevision(live.value.id) !== undefined) viewPublished(false)
+}
+function publish() {
+  if (live.value) store.publishProduct(live.value.id)
+}
+function discard() {
+  if (live.value) store.discardItemRevision(live.value.id)
+}
+function inactivate(justification: string) {
+  if (live.value && store.inactivateProduct(live.value.id, justification) !== undefined) inactivating.value = false
+}
 const deleteKind = computed(() => item.value && references(store.state, item.value.id).length ? 'lógica' : 'física')
 
 interface Kpi { label: string; value: string; hint?: string; target?: Section; tone?: string }
@@ -164,7 +202,7 @@ const kpis = computed<Kpi[]>(() => {
 })
 
 function remove(reason: string) {
-  const id = item.value!.id
+  const id = live.value!.id
   const result = store.deleteItem(id, reason)
   if (result === undefined) return
   deleting.value = false
@@ -191,7 +229,7 @@ function remove(reason: string) {
   <template v-else>
     <article class="card item-hero" data-tour="product-header">
       <div class="item-head">
-        <img v-if="photo?.dataUrl" class="item-photo" :src="photo.dataUrl" :alt="photo.name" />
+        <button v-if="photo?.dataUrl" type="button" class="photo-button" title="Ampliar a foto" @click="photoOpen = true"><img class="item-photo" :src="photo.dataUrl" :alt="photo.name" /></button>
         <div v-else class="item-photo placeholder">{{ item.type }}</div>
         <div class="item-head-main">
           <span class="eyebrow">{{ item.code }} · {{ ITEM_TYPE_LABEL[item.type] }}</span>
@@ -199,15 +237,26 @@ function remove(reason: string) {
           <div class="meta">
             <span>{{ classLabel(store.state, catalog.classId) }}</span>
             <span>Unidade <b>{{ item.unit }}</b></span>
-            <span v-if="item.revision">Versão vigente <b>{{ item.revision }}</b></span>
-            <span>Registro <b>v{{ catalog.version }}</b> · {{ catalog.updatedBy }} em {{ catalog.updatedAt.slice(0, 10).split('-').reverse().join('/') }}</span>
+            <span>{{ liveCatalog?.publishedVersion ? 'Versão' : 'Ainda sem versão' }} <b v-if="liveCatalog?.publishedVersion">v{{ liveCatalog.publishedVersion }}</b><template v-if="live?.draft && !showPublished"> · revisão aberta</template></span>
+            <span v-if="item.revision">Estrutura vigente <b>{{ item.revision }}</b></span>
+            <span>Alterado por {{ catalog.updatedBy }} em {{ catalog.updatedAt.slice(0, 10).split('-').reverse().join('/') }}</span>
+            <EmpresaBadge :company-id="item.companyId" />
           </div>
           <div v-if="flags.length" class="flag-list" style="margin-top:8px"><span v-for="flag in flags" :key="flag" class="status" :class="FLAG_TONE[flag] ?? 'warning'">{{ flag }}</span></div>
+          <p v-if="flags.includes('Sem roteiro')" class="cell-sub" style="margin-top:6px">Sem roteiro: o Planejamento não gera OP deste produto até o roteiro estar publicado.</p>
         </div>
-        <div class="actions">
-          <StatusBadge :value="catalog.deletedAt ? 'Excluído' : catalog.lifecycle" :tone="catalog.deletedAt ? 'neutral' : LIFE_TONE[catalog.lifecycle]" />
+        <div class="actions" data-tour="product-cycle">
+          <StatusBadge :value="situation" :tone="SITUATION_TONE[situation]" />
+          <template v-if="!liveCatalog?.deletedAt">
+            <button v-if="working && !showPublished" class="button small" :disabled="!canCycle || issues.length > 0 || origin?.kind === 'ECO'" :title="origin?.kind === 'ECO' ? `Publicada quando a mudança ${origin.id} for implementada` : !canCycle ? 'Seu perfil não publica produtos.' : issues.length ? `Falta: ${issues.join(', ')}` : 'Cria a próxima versão do cadastro inteiro'" @click="publish"><Send :size="13" /> Publicar</button>
+            <button v-if="live?.draft && !showPublished" class="button secondary small" :disabled="!canCycle" @click="discard"><Undo2 :size="13" /> Descartar revisão</button>
+            <button v-if="!live?.draft && liveCatalog?.lifecycle !== 'Em criação ou revisão'" class="button small" :disabled="!canCycle" :title="canCycle ? 'Abre uma revisão a partir da versão publicada' : 'Seu perfil não abre revisão.'" @click="openRevision"><Pencil :size="13" /> Editar</button>
+            <button v-if="liveCatalog?.lifecycle === 'Ativo' && !live?.draft" class="button secondary small" :disabled="!canCycle" @click="inactivating = true"><Archive :size="13" /> Inativar</button>
+            <button v-if="live?.draft" class="button ghost small" @click="viewPublished(!showPublished)"><Eye :size="13" /> {{ showPublished ? 'Ver revisão' : 'Ver versão publicada' }}</button>
+          </template>
+          <button class="button ghost small" @click="historyOpen = true"><History :size="13" /> Histórico</button>
           <button v-if="canDelete" class="button secondary small" @click="deleting = true"><Trash2 :size="13" /> Excluir</button>
-          <button v-if="catalog.deletedAt" class="button small" :disabled="!hasFullAccess(ui.role)" :title="hasFullAccess(ui.role) ? '' : 'Só a gestão do cadastro restaura'" @click="store.restoreItem(item.id)"><RotateCcw :size="13" /> Restaurar</button>
+          <button v-if="liveCatalog?.deletedAt" class="button small" :disabled="!hasFullAccess(ui.role)" :title="hasFullAccess(ui.role) ? '' : 'Só a gestão do cadastro restaura'" @click="store.restoreItem(item.id)"><RotateCcw :size="13" /> Restaurar</button>
         </div>
       </div>
       <div class="kpi-strip" data-tour="product-kpis">
@@ -217,6 +266,13 @@ function remove(reason: string) {
           <small v-if="kpi.hint">{{ kpi.hint }}</small>
         </button>
       </div>
+      <p v-if="working && !showPublished && origin" class="notice info" style="margin-top:12px">
+        Revisão aberta por <RouterLink :to="origin.kind === 'PAP' ? `/revisoes/${origin.id}` : `/produtos/item/${item.id}?aba=mudancas`">{{ origin.id }}</RouterLink>.
+        <template v-if="origin.kind === 'ECO'"> É publicada quando a mudança for implementada.</template>
+      </p>
+      <p v-if="working && !showPublished && issues.length" class="notice warning" style="margin-top:12px">Para publicar falta: {{ issues.join(' · ') }}</p>
+      <p v-if="showPublished" class="notice info" style="margin-top:12px">Você está vendo a versão publicada v{{ liveCatalog?.publishedVersion }}, que vale em compra, produção e venda. A revisão aberta só passa a valer na publicação.</p>
+      <p v-if="locks.length" class="cell-sub" style="margin-top:10px">Não se aplica a {{ ITEM_TYPE_LABEL[item.type].toLowerCase() }}: {{ locks.join(' · ') }}.</p>
       <p v-if="catalog.deletedAt" class="notice warning" style="margin-top:12px">Excluído logicamente por {{ catalog.deletedBy }} em {{ catalog.deletedAt.slice(0, 10) }}. Não aparece nas listas nem entra em transação; o histórico fica.</p>
     </article>
 
@@ -236,8 +292,20 @@ function remove(reason: string) {
       </article>
     </div>
 
+    <ReasonModal :open="inactivating" :title="`Inativar ${item.code}`" tone="danger" confirm="Inativar"
+      subtitle="Justificativa obrigatória. Fica no histórico; a inativação não cria versão nem cancela o que já está aberto." @close="inactivating = false" @confirm="inactivate" />
+    <BaseModal :open="historyOpen" :title="`Histórico de ${item.code}`" subtitle="Cada publicação cria a próxima versão do cadastro inteiro." @close="historyOpen = false">
+      <ProductHistory v-if="live" :item="live" />
+    </BaseModal>
+    <BaseModal :open="photoOpen" :title="photo?.name ?? 'Foto'" @close="photoOpen = false">
+      <img v-if="photo?.dataUrl" :src="photo.dataUrl" :alt="photo.name" style="width:100%;border-radius:12px" />
+    </BaseModal>
     <ReasonModal :open="deleting" :title="`Excluir ${item.code}`" tone="danger" confirm="Excluir"
       :subtitle="deleteKind === 'física' ? 'Nunca foi usado: será apagado de verdade.' : 'Já foi usado em documentos: a exclusão será lógica e o histórico fica preservado.'"
       @close="deleting = false" @confirm="remove" />
   </template>
 </template>
+
+<style scoped>
+.photo-button { padding: 0; border: 0; background: none; cursor: zoom-in; }
+</style>

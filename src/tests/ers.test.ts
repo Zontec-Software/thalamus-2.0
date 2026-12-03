@@ -3,7 +3,7 @@ import { createSeedState } from '../mocks/seed'
 import { addSyncLog, confirmDelivery, planOrder, salesOrderStatus } from '../domain/engine'
 import {
   addProposalLine, advanceProposal, cancelProposal, cancelSalesOrder, changeSalesOrderLine, confirmSalesOrder, createTechnicalOrder, decideReceipt,
-  expireProposals, openToReceive, receivePurchase, rejectRevision, releaseRevision, reviseProposal, updateAsset,
+  expireProposals, openToReceive, receivePurchase, releaseRevision, reviseProposal, updateAsset,
 } from '../domain/enterprise'
 import { activateRental, approveWarrantyPolicy, cancelRental, openWarranty, rentalStatus, returnRental, warrantyCoverage, warrantyStatus } from '../domain/aftersales'
 import { recordTraining, trainingAlerts, trainingStatus } from '../domain/training'
@@ -12,7 +12,7 @@ import { registryOptions, saveRegistryEntry, setOmieSource, setRegistryStatus } 
 
 const acceptCaseProposal = () => {
   const state = createSeedState()
-  const proposal = state.proposals.find(entry => entry.id === 'PROP-26020')!
+  const proposal = state.proposals.find(entry => entry.id === 'PROP-26047')!
   advanceProposal(state, proposal.id, 'Lucas Lima')
   advanceProposal(state, proposal.id, 'Camila Nunes')
   return { state, proposal, order: state.salesOrders.find(entry => entry.id === proposal.salesOrderId)! }
@@ -21,7 +21,7 @@ const acceptCaseProposal = () => {
 describe('pedido nasce no Thalamus', () => {
   it('desconto acima do limite passa por outra pessoa antes de ir ao cliente', () => {
     const state = createSeedState()
-    const proposal = state.proposals.find(entry => entry.id === 'PROP-26020')!
+    const proposal = state.proposals.find(entry => entry.id === 'PROP-26047')!
     expect(proposal.status).toBe('Em aprovação')
     expect(() => advanceProposal(state, proposal.id, 'Camila Nunes')).toThrow(/própria/)
     advanceProposal(state, proposal.id, 'Lucas Lima')
@@ -64,12 +64,12 @@ describe('pedido nasce no Thalamus', () => {
 
   it('proposta enviada vence pela validade e ganha nova versão; cancelar exige motivo', () => {
     const state = createSeedState()
-    const sent = state.proposals.find(entry => entry.id === 'PROP-26018')!
+    const sent = state.proposals.find(entry => entry.id === 'PROP-26042-v2')!
     sent.validUntil = '2020-01-01'
     expireProposals(state)
     expect(sent.status).toBe('Vencida')
     const next = reviseProposal(state, sent.id, 'Camila Nunes')
-    expect(next).toMatchObject({ id: 'PROP-26018-v2', version: 2, rootId: 'PROP-26018', status: 'Rascunho' })
+    expect(next).toMatchObject({ id: 'PROP-26042-v3', version: 3, rootId: 'PROP-26042', status: 'Rascunho' })
     expect(() => cancelProposal(state, next.id, '', 'Camila Nunes')).toThrow(/motivo/)
     cancelProposal(state, next.id, 'Cliente pediu nova negociação', 'Camila Nunes')
     expect(next.status).toBe('Cancelada')
@@ -77,8 +77,8 @@ describe('pedido nasce no Thalamus', () => {
 
   it('item provisório do P&D não entra em proposta', () => {
     const state = createSeedState()
-    expect(state.items.find(entry => entry.id === 'mh-pd-001')!.catalog!.lifecycle).toBe('Em criação')
-    expect(() => addProposalLine(state, 'PROP-26019', { itemId: 'mh-pd-001', quantity: 1 }, 'Camila Nunes')).toThrow()
+    expect(state.items.find(entry => entry.id === 'mh-pd-001')!.catalog!.lifecycle).toBe('Em criação ou revisão')
+    expect(() => addProposalLine(state, 'PROP-26043', { itemId: 'mh-pd-001', quantity: 1 }, 'Camila Nunes')).toThrow()
   })
 })
 
@@ -95,15 +95,15 @@ describe('fonte oficial por entidade no Omie', () => {
 })
 
 describe('revisão de estrutura', () => {
-  it('quem elabora não libera nem rejeita; rejeitar exige motivo', () => {
+  it('a versão de estrutura não tem segundo aprovador e precisa de componente', () => {
     const state = createSeedState()
-    const draft = state.productRevisions.find(entry => entry.status === 'Rascunho')!
-    draft.checklist.forEach(entry => { entry.done = true })
-    expect(() => releaseRevision(state, draft.id, draft.createdBy!)).toThrow(/outra pessoa/)
-    expect(() => rejectRevision(state, draft.id, '', 'Paulo Mendes')).toThrow(/motivo/)
-    expect(() => rejectRevision(state, draft.id, 'Sem ensaio', draft.createdBy!)).toThrow(/elaborou/)
-    rejectRevision(state, draft.id, 'Falta o ensaio de vedação', 'Paulo Mendes')
-    expect(draft).toMatchObject({ status: 'Rejeitada', rejectedBy: 'Paulo Mendes', rejectionReason: 'Falta o ensaio de vedação' })
+    const draft = state.productRevisions.find(entry => entry.status === 'Rascunho' && entry.lines?.length)!
+    const lines = draft.lines
+    draft.lines = []
+    expect(() => releaseRevision(state, draft.id, draft.createdBy!)).toThrow(/componente/)
+    draft.lines = lines
+    releaseRevision(state, draft.id, draft.createdBy!)
+    expect(draft).toMatchObject({ status: 'Liberada', releasedBy: draft.createdBy })
     expect(() => releaseRevision(state, draft.id, 'Paulo Mendes')).toThrow(/rascunho/)
   })
 })
@@ -216,7 +216,7 @@ describe('patrimônio', () => {
 describe('cadastros gerais', () => {
   it('não duplica opção por tipo, ignorando acento, e mantém ao menos uma ativa', () => {
     const state = createSeedState()
-    expect(registryOptions(state, 'Origem de oportunidade')).toEqual(['Indicação', 'Site', 'Prospecção', 'Cliente existente', 'Outro', 'Feira', 'Integrador', 'Mercado Livre'])
+    expect(registryOptions(state, 'Origem de oportunidade')).toEqual(['Site', 'Feira', 'Indicação', 'Prospecção'])
     expect(() => saveRegistryEntry(state, { kind: 'Origem de oportunidade', code: '99', description: 'indicacao' }, 'Lucas Lima')).toThrow(/já está cadastrado/)
     saveRegistryEntry(state, { kind: 'Origem de oportunidade', code: '09', description: 'Evento interno' }, 'Lucas Lima')
     expect(registryOptions(state, 'Origem de oportunidade')).toContain('Evento interno')

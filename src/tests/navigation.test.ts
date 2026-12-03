@@ -41,7 +41,6 @@ describe('mapa da área', () => {
     expect(owner('/crm/canais')).toEqual(['Painel'])
     expect(owner('/crm/equipe')).toEqual(['Painel'])
     expect(owner('/crm/oportunidades')).toEqual(['CRM'])
-    expect(owner('/crm/funil')).toEqual(['CRM'])
     expect(owner('/crm/oportunidade/OPP-1')).toEqual(['CRM'])
     expect(owner('/pedidos')).toEqual(['Pedidos'])
     expect(owner('/pedidos/proposta/PRP-1')).toEqual(['Pedidos'])

@@ -6,7 +6,7 @@ O Thalamus 2.0 é multitenant na estrutura, mas **na prática o tenant é um só
 
 - **Tenant** é a organização. Toda tabela de negócio carrega `tenant_id`, e a API nunca aceita o tenant do navegador sem validar a associação do usuário. O usuário mestre da Plataforma abre o tenant e o primeiro administrador.
 - **Empresa** é um **cadastro interno** do tenant (por exemplo Roboflex e Zontec), em **Cadastros gerais → Empresas**. Ela não isola dados: usuários, parceiros, produtos e pessoas são comuns a todas as empresas.
-- Algumas entidades carregarão a chave `company_id`, para que o registro siga para o Omie da empresa certa. **Quais entidades** é decidido aos poucos, conforme cada módulo evolui. Hoje só existe o mecanismo de roteamento.
+- Algumas entidades carregam a chave `company_id`, para que o registro siga para o Omie da empresa certa. **Quais entidades** é decidido aos poucos, conforme cada módulo evolui (tabela abaixo).
 - Empresa **padrão**: exatamente uma ativa. Recebe o que não carrega empresa. Não pode ser inativada; para trocar, marque outra antes.
 
 ## Modelo conceitual
@@ -62,6 +62,21 @@ Funcionalidades ligadas a empresas e chaves: `modulo.empresas.consultar`, `modul
 | Arquivos | Prefixo por tenant e URL assinada autorizada |
 | Logs e métricas | `tenant_id`, `request_id` e versão da release |
 
+## Entidades com `company_id`
+
+Decidido no mockup em novembro de 2026, na revisão das telas do Comercial e da Engenharia (produto). Ainda não levado aos repositórios oficiais.
+
+| Entidade | Como a empresa chega |
+| --- | --- |
+| Cliente (parceiro com papel Cliente) | Escolhida no cadastro, no campo **Parceria**. Sem empresa, vale a padrão |
+| Oportunidade | Herdada do cliente ao criar; pode ser informada |
+| Proposta | Herdada da oportunidade; todas as versões mantêm a mesma |
+| Pedido de venda | Herdado da proposta no aceite. É ele que vai ao Omie da empresa (`omieConnectionFor`) |
+| Meta comercial | Uma por empresa e ano, cada uma com a própria aprovação. "Todas as empresas" é a soma das ativas, não um registro |
+| Produto | Escolhida no Novo produto, entre as empresas ativas; aparece na coluna Empresa da lista e no cabeçalho da ficha. Decide para qual Omie o produto vai. Os demais módulos (propostas, compras, estrutura) enxergam todos os produtos, de qualquer empresa |
+
+Pedido de revisão (PAP), mudança de engenharia e estrutura **não** levam empresa: seguem o produto. Telas com seletor de empresa (o Painel do Comercial) começam na empresa padrão e oferecem **Todas as empresas**, que soma as ativas; isso não é visão de grupo nem consolidado entre tenants. A leitura fica em `companyIdOf` e `activeCompanies` (`src/domain/engine.ts`).
+
 ## Testes obrigatórios por módulo
 
 - o mesmo código de negócio em dois tenants não conflita;
@@ -72,6 +87,6 @@ Funcionalidades ligadas a empresas e chaves: `modulo.empresas.consultar`, `modul
 
 ## Decisões adiadas
 
-- quais entidades levam `company_id` (decidido módulo a módulo);
+- quais outras entidades levam `company_id`, além das do Comercial (decidido módulo a módulo);
 - conta Google por empresa (hoje a conexão Google é por tenant);
 - banco dedicado por cliente.

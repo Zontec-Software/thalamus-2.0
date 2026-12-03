@@ -13,45 +13,54 @@ import BaseModal from '../../components/BaseModal.vue'
 import { lookupCnpj, maskCnpj, maskCpf, onlyDigits, validCnpj } from '../../domain/brazil'
 import { suggestVertical } from '../../domain/commercial'
 import { currentOwnerOf } from '../../domain/crmEffort'
-import { clientMissing } from '../../domain/partners'
+import { clientPendencies } from '../../domain/partners'
 import { useErpStore } from '../../stores/erp'
-import { useUiStore } from '../../stores/ui'
 import type { BusinessPartner } from '../../types/domain'
 import TablePager from '../products/TablePager.vue'
 import { usePager } from '../products/shared'
+import { useCompanies } from '../crm/shared'
 
 const store = useErpStore()
-const ui = useUiStore()
 const router = useRouter()
 const typed = ref('')
 const query = ref('')
 
+const { companies, defaultCompanyId, companyName, companyOfRecord } = useCompanies()
 const clients = computed(() => store.state.partners.filter(entry => entry.roles.includes('Cliente')))
 const seat = (partner: BusinessPartner) => partner.addresses.find(entry => entry.purpose === 'Sede') ?? partner.addresses[0]
 const ownerOf = (partner: BusinessPartner) => currentOwnerOf(partner)
-const partnership = (partner: BusinessPartner) => store.state.tenants.find(entry => entry.id === partner.partnershipTenantId)?.tradeName ?? '—'
+const partnership = (partner: BusinessPartner) => companyName(companyOfRecord(partner))
 const haystack = (partner: BusinessPartner) => [partner.name, partner.legalName, partner.document, seat(partner)?.city, seat(partner)?.state, partner.vertical, partner.commercialClass,
   ownerOf(partner) ? store.userName(ownerOf(partner)!) : '', ...partner.contacts.flatMap(entry => [entry.name, entry.email, entry.phone]), partnership(partner)].join(' ').toLowerCase()
+/** Um texto só, procurado em todas as colunas. */
 const filtered = computed(() => {
-  const terms = query.value.trim().toLowerCase().split(/\s+/).filter(Boolean)
-  return clients.value.filter(entry => terms.every(term => haystack(entry).includes(term))).sort((a, b) => a.name.localeCompare(b.name))
+  const term = query.value.trim().toLowerCase()
+  return clients.value.filter(entry => !term || haystack(entry).includes(term)).sort((a, b) => a.name.localeCompare(b.name))
 })
 const { page, size, pages, slice } = usePager(filtered, 25, 'clientes')
 
-/* Novo parceiro: PJ consulta a Receita; PF informa CPF e nome. */
-const blank = () => ({ personType: 'Jurídica' as 'Física' | 'Jurídica', document: '', legalName: '', tradeName: '', contactName: '', email: '', phone: '', partnershipTenantId: ui.activeTenantId, vertical: '', address: undefined as undefined | { line: string; number?: string; district?: string; zip?: string; city: string; state: string } })
+/* Novo parceiro: PJ consulta a Receita sozinha ao completar 14 dígitos; sem retorno, salva com a razão social digitada. */
+const blank = () => ({ personType: 'Jurídica' as 'Física' | 'Jurídica', document: '', legalName: '', tradeName: '', contactName: '', email: '', phone: '', companyId: defaultCompanyId.value, vertical: '', address: undefined as undefined | { line: string; number?: string; district?: string; zip?: string; city: string; state: string } })
 const form = reactive({ open: false, looking: false, lookupNote: '', ...blank() })
 function openNew() {
   Object.assign(form, blank(), { open: true, lookupNote: '' })
 }
-const maskDocument = () => { form.document = form.personType === 'Física' ? maskCpf(form.document) : maskCnpj(form.document) }
+let consulted = ''
+const maskDocument = () => {
+  form.document = form.personType === 'Física' ? maskCpf(form.document) : maskCnpj(form.document)
+  const digits = onlyDigits(form.document)
+  if (form.personType === 'Jurídica' && digits.length === 14 && digits !== consulted) void consult()
+  if (digits.length < 14) form.lookupNote = ''
+}
 async function consult() {
   const digits = onlyDigits(form.document)
+  consulted = digits
   if (!validCnpj(digits)) { form.lookupNote = 'CNPJ inválido.'; return }
   form.looking = true
+  form.lookupNote = 'Consultando CNPJ...'
   const result = await lookupCnpj(digits)
   form.looking = false
-  if (!result.ok) { form.lookupNote = result.message; return }
+  if (!result.ok) { form.lookupNote = 'CNPJ não localizado na base pública.'; return }
   const card = result.value
   form.legalName = card.legalName
   form.tradeName = card.tradeName
@@ -59,20 +68,17 @@ async function consult() {
   form.address = { line: card.street ?? '', number: card.number, district: card.district, zip: card.zip, city: card.city, state: card.state }
   if (!form.email && card.email) form.email = card.email
   if (!form.phone && card.phone) form.phone = card.phone
-  form.lookupNote = `${card.situation || 'Situação não informada'} · ${[card.city, card.state].filter(Boolean).join('/')}${form.vertical ? ` · segmento sugerido: ${form.vertical}` : ''}`
+  form.lookupNote = `${card.legalName}${form.vertical ? ` · Segmento sugerido: ${form.vertical}` : ''}`
 }
 const documentOk = computed(() => onlyDigits(form.document).length === (form.personType === 'Física' ? 11 : 14))
 const contactOk = computed(() => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim()) || onlyDigits(form.phone).length >= 10)
-const ready = computed(() => documentOk.value && !!form.legalName.trim() && !!form.contactName.trim() && contactOk.value && !!form.partnershipTenantId)
+const ready = computed(() => documentOk.value && !form.looking && !!form.legalName.trim() && !!form.contactName.trim() && contactOk.value && !!form.companyId)
 function save() {
   const partner = store.createClient({
     personType: form.personType, document: form.document, legalName: form.legalName, tradeName: form.tradeName, contactName: form.contactName,
-    email: form.email, phone: form.phone, partnershipTenantId: form.partnershipTenantId, vertical: form.vertical || undefined, address: form.address,
+    email: form.email, phone: form.phone, companyId: form.companyId, vertical: form.vertical || undefined, address: form.address,
   })
-  if (partner && partner !== true) {
-    form.open = false
-    router.push(`/clientes/${partner.id}`)
-  }
+  if (partner && partner !== true) form.open = false
 }
 </script>
 
@@ -90,22 +96,22 @@ function save() {
         <tr v-for="partner in slice" :key="partner.id" class="clickable" @click="router.push(`/clientes/${partner.id}`)">
           <td>
             <RouterLink :to="`/clientes/${partner.id}`" class="cell-main" @click.stop>{{ partner.name }}</RouterLink>
-            <span v-if="clientMissing(partner, ownerOf(partner)).length" class="status warning" :title="`Falta: ${clientMissing(partner, ownerOf(partner)).join(', ')}`">Cadastro incompleto</span>
+            <span v-if="clientPendencies(partner, ownerOf(partner)).length" class="status warning" :title="`Falta preencher: ${clientPendencies(partner, ownerOf(partner)).join(', ')}`">Cadastro incompleto</span>
           </td>
           <td>{{ [seat(partner)?.city, seat(partner)?.state].filter(Boolean).join('/') || '—' }}</td>
           <td>{{ partner.vertical ?? '—' }}</td>
-          <td>{{ partner.commercialClass ?? 'A classificar' }}</td>
+          <td>{{ partner.commercialClass ?? '' }}</td>
           <td>{{ ownerOf(partner) ? store.userName(ownerOf(partner)!) : '—' }}</td>
           <td><span class="cell-main">{{ partner.contacts[0]?.name ?? '—' }}</span><span class="cell-sub">{{ partner.contacts[0]?.email || partner.contacts[0]?.phone || '' }}</span></td>
           <td>{{ partnership(partner) }}</td>
         </tr>
       </tbody>
     </table>
-    <p v-if="!filtered.length" class="empty-note">Nenhum cliente para essa busca.</p>
+    <p v-if="!filtered.length" class="empty-note">Nenhum parceiro encontrado.</p>
     <TablePager v-model:page="page" v-model:size="size" :pages="pages" :range="`${filtered.length} cliente(s)`" />
   </article>
 
-  <BaseModal :open="form.open" title="Novo parceiro" subtitle="Com o CNPJ, a razão social, o endereço e o segmento vêm da Receita. O vendedor que cadastra fica responsável pela carteira." width="620px" @close="form.open = false">
+  <BaseModal :open="form.open" title="Novo parceiro" subtitle="O CNPJ é consultado ao completar 14 dígitos. Sem retorno, informe a razão social. Quem cadastra fica como vendedor da carteira." width="620px" @close="form.open = false">
     <div class="form-grid">
       <div class="field">
         <label>Tipo</label>
@@ -118,23 +124,22 @@ function save() {
         <label>{{ form.personType === 'Física' ? 'CPF' : 'CNPJ' }}</label>
         <div class="cnpj-row">
           <input v-model="form.document" :placeholder="form.personType === 'Física' ? '000.000.000-00' : '00.000.000/0000-00'" @input="maskDocument" />
-          <button v-if="form.personType === 'Jurídica'" type="button" class="button secondary small" :disabled="form.looking || onlyDigits(form.document).length !== 14" @click="consult">{{ form.looking ? 'Consultando…' : 'Consultar' }}</button>
         </div>
         <small v-if="form.lookupNote">{{ form.lookupNote }}</small>
       </div>
       <div class="field wide">
         <label>{{ form.personType === 'Física' ? 'Nome' : 'Razão social' }}</label>
-        <input v-model="form.legalName" :readonly="form.personType === 'Jurídica'" :placeholder="form.personType === 'Jurídica' ? 'Vem da consulta do CNPJ' : ''" />
+        <input v-model="form.legalName" :placeholder="form.personType === 'Jurídica' ? 'Preenchida pela consulta do CNPJ ou digitada' : ''" />
       </div>
       <div class="field"><label>Contato principal</label><input v-model="form.contactName" /></div>
-      <div class="field"><label>Parceria</label><select v-model="form.partnershipTenantId"><option v-for="tenant in store.state.tenants" :key="tenant.id" :value="tenant.id">{{ tenant.tradeName }}</option></select></div>
+      <div class="field"><label>Parceria</label><select v-model="form.companyId"><option v-for="company in companies" :key="company.id" :value="company.id">{{ company.tradeName }}</option></select></div>
       <div class="field"><label>E-mail</label><input v-model="form.email" type="email" /></div>
       <div class="field"><label>Telefone</label><input v-model="form.phone" placeholder="(00) 00000-0000" /></div>
     </div>
     <p v-if="!contactOk && (form.email || form.phone)" class="notice warning">Informe um e-mail válido ou um telefone com DDD.</p>
     <template #footer>
       <button class="button secondary" @click="form.open = false">Cancelar</button>
-      <button class="button" :disabled="!ready" @click="save">Cadastrar</button>
+      <button class="button" :disabled="!ready" @click="save">Salvar parceiro</button>
     </template>
   </BaseModal>
 </template>

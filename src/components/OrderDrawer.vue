@@ -21,8 +21,24 @@ const injectionOps = computed(() => ops.value.filter(op => op.kind === 'Injeçã
 const assemblyOps = computed(() => ops.value.filter(op => op.kind === 'Montagem'))
 const status = computed(() => order.value ? salesOrderStatus(store.state, order.value) : 'Confirmado')
 const salesStage = computed(() => order.value ? orderSalesStage(store.state, order.value) : 'Aprovada')
+
+/** Enquanto confirma, o botão fica travado: evita confirmar duas vezes. */
+const confirming = ref(false)
+async function confirm(orderId: string) {
+  if (confirming.value) return
+  confirming.value = true
+  try {
+    await store.confirmSalesOrder(orderId)
+  } finally {
+    confirming.value = false
+  }
+}
 const proposal = computed(() => store.state.proposals.find(entry => entry.id === order.value?.proposalId))
 const customization = (itemId: string) => order.value?.customizations?.find(entry => entry.itemId === itemId)?.pattern
+const serviceLabel = (serviceId?: string) => {
+  const service = store.state.services.find(entry => entry.id === serviceId)
+  return service ? `${service.code} · ${service.name}` : serviceId ?? 'Serviço'
+}
 /** Proposta e pedido são o mesmo documento: a ficha da proposta guarda as condições e o transporte combinados. */
 function openProposal(id: string) {
   ui.orderDrawer = null
@@ -122,8 +138,8 @@ watch(order, async value => {
             <div class="drawer-actions">
               <button v-if="proposal" class="button secondary" @click="openProposal(proposal.id)"><ExternalLink :size="15" /> Ver proposta {{ proposal.id }}</button>
               <button v-if="order.opportunityId" class="button secondary" @click="openOpportunity(order.opportunityId)"><ExternalLink :size="15" /> Ver oportunidade</button>
-              <button v-if="status === 'Aguardando análise'" class="button" @click="store.confirmSalesOrder(order.id)"><CheckCircle2 :size="15" /> Confirmar pedido</button>
-              <button v-if="stage === 'Entrada' && status === 'Confirmado'" class="button" @click="store.planOrder(order.id)"><ClipboardList :size="15" /> Planejar produção</button>
+              <button v-if="status === 'Aguardando análise'" class="button" :disabled="confirming" @click="confirm(order.id)"><CheckCircle2 :size="15" /> {{ confirming ? 'Confirmando…' : 'Confirmar pedido' }}</button>
+              <button v-if="stage === 'Entrada' && status === 'Confirmado'" class="button" @click="go('/planejamento')"><ClipboardList :size="15" /> Planejar produção</button>
               <button v-if="editable" class="button secondary" @click="cancelling = !cancelling"><Ban :size="15" /> Cancelar pedido</button>
               <button v-if="order.shipment && order.shipment.status !== 'Faturado'" class="button" @click="go('/expedicao')"><Truck :size="15" /> Ir para expedição</button>
               <button class="button secondary" @click="go('/fluxo')"><CalendarClock :size="15" /> Ver no fluxo</button>
@@ -142,7 +158,8 @@ watch(order, async value => {
                   <thead><tr><th>Item</th><th>Qtd.</th><th>Preço un.</th><th>Total</th><th v-if="editable"></th></tr></thead>
                   <tbody>
                     <tr v-for="(line, index) in order.lines" :key="index">
-                      <td><b>{{ store.itemLabel(line.itemId) }}</b><small class="cell-sub">{{ line.revision ? `revisão ${line.revision}` : '' }}{{ line.kitId ? ` · do kit ${store.item(line.kitId).code}` : '' }}{{ customization(line.itemId) ? ` · ${customization(line.itemId)}` : '' }}</small></td>
+                      <td v-if="line.isService"><b>{{ serviceLabel(line.serviceId) }}</b><small class="cell-sub">Serviço · não gera OP, reserva nem embarque{{ line.kitId ? ` · do kit ${store.item(line.kitId).code}` : '' }}</small></td>
+                      <td v-else><b>{{ store.itemLabel(line.itemId!) }}</b><small class="cell-sub">{{ line.revision ? `revisão ${line.revision}` : '' }}{{ line.kitId ? ` · do kit ${store.item(line.kitId).code}` : '' }}{{ customization(line.itemId!) ? ` · ${customization(line.itemId!)}` : '' }}</small></td>
                       <td><input v-if="edits[index]" v-model.number="edits[index].quantity" class="cell-input" type="number" min="1" /><template v-else>{{ line.quantity }}</template></td>
                       <td><input v-if="edits[index]" v-model.number="edits[index].unitPrice" class="cell-input" type="number" min="0" /><template v-else>{{ fmtCurrency(line.unitPrice) }}</template></td>
                       <td>{{ fmtCurrency(line.quantity * line.unitPrice) }}</td>

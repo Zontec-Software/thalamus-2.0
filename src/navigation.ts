@@ -5,8 +5,8 @@ import {
   IconPatrimonio, IconPedido, IconPessoas, IconServicos, IconSuprimentos, IconTablet,
 } from './icons/ds'
 import {
-  ArrowDownToLine, ArrowUpFromLine, Boxes, BriefcaseBusiness, CalendarRange, ClipboardCheck, Cog, FileText,
-  FolderKanban, Gauge, GraduationCap, Handshake, Headset, Landmark, ListChecks, PackageCheck, PackageSearch, Shield,
+  ArrowDownToLine, ArrowUpFromLine, Boxes, CalendarRange, ClipboardCheck, Cog, FileText,
+  FolderKanban, Gauge, GraduationCap, Handshake, Headset, Landmark, Layers, ListChecks, PackageCheck, PackageSearch, Shield,
   ShoppingCart, Truck, Unplug, Users, Warehouse, Workflow,
 } from 'lucide-vue-next'
 
@@ -31,6 +31,8 @@ export interface NavItem {
   exact?: boolean
   /** Outras rotas que ficam sob este item do menu. */
   also?: string[]
+  /** Sub-abas com módulo próprio. O item aparece para quem abre o módulo dele ou o de uma sub-aba. */
+  sections?: { to: string; module: string }[]
 }
 
 export interface NavGroup {
@@ -55,7 +57,7 @@ export const AREAS: Area[] = [
     groups: [
       { label: 'Comercial', items: [
         { label: 'Painel', to: '/crm', exact: true, also: ['/crm/faturamento', '/crm/canais', '/crm/equipe'], icon: Gauge, module: 'CRM', home: true, hint: 'Meta, faturamento, funil e o que pede atenção' },
-        { label: 'CRM', to: '/crm/oportunidades', also: ['/crm/funil', '/crm/agenda', '/crm/oportunidade'], icon: Users, module: 'CRM', home: true, hint: 'As oportunidades e as propostas' },
+        { label: 'CRM', to: '/crm/oportunidades', also: ['/crm/oportunidade'], icon: Users, module: 'CRM', home: true, hint: 'As oportunidades e as propostas' },
         { label: 'Pedidos', to: '/pedidos', icon: IconPedido, module: 'Vendas', home: true, hint: 'As propostas comerciais, da enviada até a nota' },
         { label: 'Clientes', to: '/clientes', icon: Handshake, module: 'Parceiros', home: true, hint: 'Quem compra da empresa. O cadastro é o mesmo dos fornecedores.' },      ] },
     ],
@@ -63,13 +65,14 @@ export const AREAS: Area[] = [
   {
     id: 'engenharia', band: 'cadeia', label: 'Engenharia', description: 'O que fabricamos: produto, estrutura e evolução.', icon: IconEngenharia,
     groups: [
-      { label: 'Produto', items: [
-        { label: 'Produtos e estruturas', to: '/produtos', icon: IconEngenharia, module: 'Produtos', home: true, hint: 'Catálogo, estrutura, fiscal e revisões' },
-        { label: 'Revisões', to: '/revisoes', icon: ClipboardCheck, module: 'Produtos', home: true, hint: 'Versões de estrutura aguardando decisão' },
-        { label: 'Projetos de P&D', to: '/pd', icon: FolderKanban, module: 'Projetos', home: true, hint: 'Desenvolvimento de produto e item provisório' },
-      ] },
-      { label: 'Catálogo', items: [
-        { label: 'Serviços', to: '/servicos', icon: BriefcaseBusiness, module: 'Serviços', hint: 'O que a empresa presta e cobra' },
+      { label: 'Engenharia', items: [
+        {
+          label: 'Estruturação', to: '/estruturacao', icon: Layers, module: 'Produtos', home: true, hint: 'Campos do produto e banco de serviços',
+          sections: [{ to: '/estruturacao/servicos', module: 'Serviços' }],
+        },
+        { label: 'Produtos', to: '/produtos', icon: IconEngenharia, module: 'Produtos', home: true, hint: 'Catálogo, estrutura, roteiro e fiscal' },
+        { label: 'Revisões', to: '/revisoes', icon: ClipboardCheck, module: 'Produtos', home: true, hint: 'Pedidos de revisão (PAP), registros e produtos em revisão' },
+        { label: 'Projetos de P&D', to: '/pd', icon: FolderKanban, module: 'Projetos', home: true, bar: false, hint: 'Desenvolvimento de produto e item provisório' },
       ] },
     ],
   },
@@ -86,24 +89,20 @@ export const AREAS: Area[] = [
   {
     id: 'operacoes', band: 'cadeia', label: 'Operações', description: 'Planejar, produzir, inspecionar e despachar.', icon: IconOperacoes,
     groups: [
-      { label: 'Acompanhamento', items: [
-        { label: 'Painel da operação', to: '/painel', icon: Gauge, module: 'Painel', hint: 'A fábrica neste momento' },
-        { label: 'Fluxo do pedido', to: '/fluxo', icon: Workflow, module: 'Fluxo do pedido', tour: 'nav-fluxo', hint: 'Do pedido à nota fiscal' },
-      ] },
-      { label: 'Planejamento', items: [
-        { label: 'Planejamento', to: '/programacao', icon: CalendarRange, module: 'Planejamento', home: true, hint: 'Capacidade e programação' },
-        { label: 'Ordens de produção', to: '/ordens', icon: ClipboardCheck, module: 'Ordens de produção', home: true, hint: 'O que vai ser fabricado' },
-        { label: 'Necessidades', to: '/necessidades', icon: PackageSearch, module: 'Demandas', hint: 'Material que a produção pede' },
+      { label: 'Operações', items: [
+        { label: 'Painel', to: '/painel', icon: Gauge, module: 'Painel', home: true, hint: 'A fábrica neste momento' },
+        { label: 'Planejamento', to: '/planejamento', also: ['/capacidade'], icon: CalendarRange, module: 'Planejamento', home: true, hint: 'Propostas, fábrica e capacidade' },
+        { label: 'Qualidade', to: '/qualidade', icon: PackageCheck, module: 'Qualidade', home: true, hint: 'Inspeção inicial e final de cada OP' },
+        { label: 'Expedição', to: '/expedicao', icon: Truck, module: 'Expedição', home: true, hint: 'Embalagem, coleta e saídas da semana' },
       ] },
       { label: 'Chão de fábrica', items: [
-        { label: 'Injeção', to: '/injecao', icon: IconFabrica, module: 'Injeção', hint: 'Peças nas injetoras' },
-        { label: 'Montagem', to: '/montagem', icon: Boxes, module: 'Montagem', hint: 'Células de montagem' },
-        { label: 'Apontamento', to: '/tablet', icon: IconTablet, home: true, tour: 'nav-tablet', hint: 'Apontamento no chão de fábrica' },
-        { label: 'Qualidade', to: '/qualidade', icon: PackageCheck, module: 'Qualidade', home: true, hint: 'Inspeção e liberação' },
-      ] },
-      { label: 'Saída', items: [
-        { label: 'Expedição', to: '/expedicao', icon: Truck, module: 'Expedição', home: true, hint: 'Conferência e carga' },
-        { label: 'Manutenção', to: '/manutencao', icon: IconServicos, module: 'Manutenção', home: true, hint: 'Disponibilidade das máquinas' },
+        { label: 'Fluxo do pedido', to: '/fluxo', icon: Workflow, module: 'Fluxo do pedido', bar: false, tour: 'nav-fluxo', hint: 'Do pedido à nota fiscal' },
+        { label: 'Ordens de produção', to: '/ordens', icon: ClipboardCheck, module: 'Ordens de produção', bar: false, hint: 'O que vai ser fabricado' },
+        { label: 'Necessidades', to: '/necessidades', icon: PackageSearch, module: 'Demandas', bar: false, hint: 'Material que a produção pede' },
+        { label: 'Injeção', to: '/injecao', icon: IconFabrica, module: 'Injeção', bar: false, hint: 'Peças nas injetoras' },
+        { label: 'Montagem', to: '/montagem', icon: Boxes, module: 'Montagem', bar: false, hint: 'Células de montagem' },
+        { label: 'Apontamento', to: '/tablet', icon: IconTablet, bar: false, tour: 'nav-tablet', hint: 'Apontamento no chão de fábrica' },
+        { label: 'Manutenção', to: '/manutencao', icon: IconServicos, module: 'Manutenção', bar: false, hint: 'Disponibilidade das máquinas' },
       ] },
     ],
   },
@@ -166,8 +165,14 @@ export const AREAS: Area[] = [
 export const NAVIGATION: NavGroup[] = AREAS.flatMap(area => area.groups)
 
 export const ROUTE_MODULE: Record<string, string | undefined> = Object.fromEntries(
-  NAVIGATION.flatMap(group => group.items).flatMap(item => item.to ? [[item.to, item.module]] : []),
+  NAVIGATION.flatMap(group => group.items).flatMap(item => [
+    ...(item.to ? [[item.to, item.module]] : []),
+    ...(item.sections ?? []).map(section => [section.to, section.module]),
+  ]),
 )
+
+/** O perfil abre o item: pelo módulo dele ou pelo de uma sub-aba. */
+export const canOpen = (item: NavItem, can: (module?: string) => boolean) => can(item.module) || !!item.sections?.some(section => can(section.module))
 
 export const owns = (to: string | undefined, path: string) => !!to && (path === to || path.startsWith(`${to}/`))
 
@@ -184,7 +189,7 @@ export const areaHubPath = (areaId: string) => `/area/${areaId}`
 
 /** Telas que o perfil pode abrir. Atalho sem tela fica de fora. */
 export function areaItems(area: Area, can: (module?: string) => boolean) {
-  return area.groups.flatMap(group => group.items).filter(item => item.to && !item.pending && can(item.module))
+  return area.groups.flatMap(group => group.items).filter(item => item.to && !item.pending && canOpen(item, can))
 }
 
 /**
@@ -205,7 +210,11 @@ export const areaOf = (path: string, origin?: string) => {
   return owners.find(area => area.id === origin) ?? owners[0]
 }
 
-export const moduleOf = (path: string) => NAVIGATION.flatMap(group => group.items).find(item => ownsItem(item, path))?.module
+/** Módulo que decide o acesso à rota. A sub-aba com módulo próprio vale mais que o item. */
+export const moduleOf = (path: string) => {
+  const item = NAVIGATION.flatMap(group => group.items).find(entry => ownsItem(entry, path))
+  return item?.sections?.find(section => owns(section.to, path))?.module ?? item?.module
+}
 
 /** Rótulo curto da tela ativa, para a guia do navegador. Na raiz do módulo usa o nome da barra. */
 export function screenLabel(path: string, metaTitle?: string): string | undefined {

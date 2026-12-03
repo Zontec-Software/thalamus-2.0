@@ -8,6 +8,8 @@ import * as crmEffort from '../domain/crmEffort'
 import * as crmRoutine from '../domain/crmRoutine'
 import * as commercial from '../domain/commercial'
 import * as engineering from '../domain/engineering'
+import * as productRecord from '../domain/productRecord'
+import * as revisions from '../domain/revisions'
 import * as budget from '../domain/budget'
 import type { BudgetApproachId } from '../domain/budget'
 import * as partners from '../domain/partners'
@@ -16,20 +18,24 @@ import * as organization from '../domain/organization'
 import * as directory from '../domain/directory'
 import * as resources from '../domain/resources'
 import * as serviceCatalog from '../domain/services'
+import * as definitions from '../domain/productionDefinitions'
+import * as planning from '../domain/planning'
+import * as quality from '../domain/quality'
+import * as shipping from '../domain/shipping'
 import * as aftersales from '../domain/aftersales'
 import * as training from '../domain/training'
 import * as patrimony from '../domain/patrimony'
 import * as registry from '../domain/registry'
-import { profileCan, syncAccessCatalog } from '../domain/access'
+import { hasFullAccess, profileCan, syncAccessCatalog } from '../domain/access'
 import { provisionTenant, removeOmieConnection, saveCompany as saveCompanyRecord, saveOmieConnection, setCompanyStatus as setCompanyStatusRecord } from '../domain/platform'
 import type { ErpState } from '../domain/engine'
 import { createSeedState } from '../mocks/seed'
 import type { OmieGateway } from '../services/omie/gateway'
 import { MockOmieGateway } from '../services/omie/mockOmieGateway'
-import type { AccessProfile, ApprovalRole, FiscalSnapshot, FunctionalityId, MaintenanceOrder, NewActivityFile, NewActivityInput, NonConformity, Opportunity, Proposal, Resource, Role, SalesOrder, UnitConversion } from '../types/domain'
+import type { AccessProfile, FiscalSnapshot, FunctionalityId, MaintenanceOrder, NewActivityFile, NewActivityInput, NonConformity, Opportunity, Proposal, Resource, Role, SalesOrder, UnitConversion } from '../types/domain'
 import { useUiStore } from './ui'
 
-const STORAGE_KEY = 'thalamus-erp-v73'
+const STORAGE_KEY = 'thalamus-erp-v79'
 
 /** Versões anteriores ficam no navegador e estouram a cota. Não há migração: a chave atual é a única que vale. */
 function forgetOlderSaves() {
@@ -184,24 +190,11 @@ export const useErpStore = defineStore('erp', () => {
   const eventsOf = (orderId: string) => state.events.filter(event => event.orderId === orderId)
   const partnerName = (id: string) => state.partners.find(entry => entry.id === id)?.name ?? customerName(id)
   const serviceName = (id: string) => state.services.find(entry => entry.id === id)?.name ?? id
-  const tasks = () => enterprise.tasksForRole(state, ui.role, ui.sessionUserId)
+  /** Minhas tarefas da sessão, de todas as áreas. `tasks()` é a aba A fazer, que dá o número do botão. */
+  const myTasks = () => commercial.myTasks(state, { role: ui.role, userId: ui.sessionUserId, tenantId: ui.activeTenantId || engine.DEFAULT_TENANT })
+  const tasks = () => commercial.filterTasks(myTasks(), 'fazer')
 
   /* Ações */
-  function planOrder(orderId: string) {
-    return run(() => {
-      const result = engine.planOrder(state, orderId, actor())
-      for (const id of result.ops) {
-        const op = state.productionOrders.find(entry => entry.id === id)
-        if (!op?.budgetCategoryId || !op.budgetPeriod) continue
-        budget.upsertForecast(state, {
-          categoryId: op.budgetCategoryId, period: op.budgetPeriod, amount: op.estimatedCost ?? 0,
-          sourceModule: 'Produção', sourceType: `OP ${op.kind}`, sourceId: op.id,
-          description: `${op.id} · ${itemLabel(op.itemId)}`,
-        }, actor())
-      }
-      return result
-    }, result => `Pedido planejado: ${result.ops.length} OP(s), ${result.requisitions.length} compra(s)`)
-  }
 
   async function syncOmie() {
     const blocked = engine.omieBlock(state, 'Pedido de venda', tenantId())
@@ -224,7 +217,6 @@ export const useErpStore = defineStore('erp', () => {
     run(() => engine.createRequisition(state, itemId, quantity, origin, engine.addDays(engine.today(), item(itemId).leadTimeDays ?? 7), actor()), req => `${req.id} criada: ${req.quantity} ${item(itemId).unit}`)
   const advanceRequisition = (id: string, who = actor()) => run(() => engine.advanceRequisition(state, id, who), req => `${req.id}: ${req.status}`)
   const pickOp = (id: string, operator = actor()) => run(() => engine.pickOp(state, id, operator), `${id} separada e liberada para a fábrica`)
-  const scheduleOp = (id: string, resourceId: string, date: string) => run(() => engine.scheduleOp(state, id, resourceId, date, actor()), `${id} reprogramada`)
   const adjustStock = (itemId: string, counted: number, reason: string) => run(() => engine.adjustStock(state, itemId, counted, reason, actor()), 'Inventário ajustado e enviado ao Omie')
 
   const startOperation = (opId: string, operationId: string, operator: string) => run(() => engine.startOperation(state, opId, operationId, operator), 'Operação em andamento')
@@ -245,22 +237,41 @@ export const useErpStore = defineStore('erp', () => {
   const raiseAlert = (resourceId: string, operator: string, message: string) => run(() => engine.raiseAlert(state, resourceId, operator, message), 'Líder de produção avisado')
   const resolveAlert = (id: string) => run(() => engine.resolveAlert(state, id, actor()), 'Chamado atendido')
 
-  const approveInspection = (opId: string, inspector = actor()) => run(() => engine.approveInspection(state, opId, inspector), `${opId} aprovada`)
-  const rejectInspection = (opId: string, quantity: number, reason: string, inspector = actor()) => run(() => engine.rejectInspection(state, opId, quantity, reason, inspector), 'Não conformidade aberta e retrabalho enviado')
+  /* Qualidade: inspeção inicial e final com os parâmetros do produto. O tablet do posto aprova ou reprova a final com o mesmo checklist. */
+  const inspectionMessage = (record: { opId: string; stage: string; decision: string }) => record.decision === 'Reprovada'
+    ? (record.stage === 'Final' ? 'Não conformidade aberta e retrabalho enviado' : `${record.opId}: inspeção inicial reprovada`)
+    : `${record.opId}: inspeção ${record.stage.toLowerCase()} ${record.decision === 'OK' ? 'OK' : 'extraordinária'}`
+  const registerInspection = (input: quality.InspectionInput) =>
+    as(name => quality.registerInspection(state, input, name), inspectionMessage, 'modulo.qualidade.gerir')
+  const tabletChecks = (opId: string) => quality.inspectionChecklist(state, engine.getOp(state, opId).itemId).items.map(entry => ({ item: entry, ok: true }))
+  const approveInspection = (opId: string, inspector = actor()) =>
+    run(() => quality.registerInspection(state, { opId, stage: 'Final', decision: 'OK', checks: tabletChecks(opId) }, inspector), `${opId} aprovada`)
+  const rejectInspection = (opId: string, quantity: number, reason: string, inspector = actor()) =>
+    run(() => quality.registerInspection(state, { opId, stage: 'Final', decision: 'Reprovada', checks: tabletChecks(opId), rejectQuantity: quantity, defect: reason }, inspector), 'Não conformidade aberta e retrabalho enviado')
   const updateNc = (id: string, status: NonConformity['status'], action: string) => run(() => engine.updateNonConformity(state, id, status, action, actor()), `${id} atualizada`)
 
-  const confirmShipment = (orderId: string, volumes: number, carrier: string, operator = actor()) => run(() => {
-    partners.assertShipmentCarrier(state, carrier)
-    return engine.confirmShipment(state, orderId, volumes, carrier, operator)
-  }, 'Conferência registrada')
+  /* Expedição: embalar as linhas prontas, pesar, coletar e receber a nota do Omie. */
+  const SHIPPING: FunctionalityId = 'modulo.expedicao.gerir'
+  const packShipment = (orderId: string, carrier?: string, operator?: string) => run(() => {
+    if (!operator) requireFeature(SHIPPING)
+    return shipping.packShipment(state, orderId, { carrier }, operator ?? actor())
+  }, dispatch => dispatch.partial ? `${dispatch.id} embalada em parcial: o restante continua em Para embalagem` : `${dispatch.id} embalada: aguardando coleta`)
+  const setDispatchWeight = (dispatchId: string, weightKg: number | undefined) =>
+    as(name => shipping.setDispatchWeight(state, dispatchId, weightKg, name), 'Peso salvo', SHIPPING)
+  const setDispatchCarrier = (dispatchId: string, carrier: string) =>
+    as(name => shipping.setDispatchCarrier(state, dispatchId, carrier, name), 'Transportadora atualizada', SHIPPING)
 
-  async function shipOrder(orderId: string, operator = actor()) {
-    const blocked = engine.omieBlock(state, 'Faturamento', tenantId())
-    const pending = run(() => engine.shipOrder(state, orderId, operator), blocked ? `Carga expedida. ${blocked}` : 'Carga expedida. Aguardando NF-e do Omie…')
-    if (!pending || pending === true || blocked) return
-    const { invoice } = await omie.requestInvoice(engine.getOrder(state, orderId))
-    engine.invoiceOrder(state, orderId, pending.id, invoice)
-    ui.notify('success', `${invoice} emitida no Omie`, `Pedido ${orderId} faturado`)
+  async function collectShipment(dispatchId: string, operator?: string) {
+    const dispatch = state.dispatches.find(entry => entry.id === dispatchId)
+    const blocked = engine.omieBlock(state, 'Faturamento', dispatch?.tenantId ?? tenantId(), dispatch?.companyId)
+    const pending = run(() => {
+      if (!operator) requireFeature(SHIPPING)
+      return shipping.collectDispatch(state, dispatchId, operator ?? actor())
+    }, blocked ? `Coleta registrada. ${blocked}` : 'Coleta registrada. Aguardando NF-e do Omie…')
+    if (!pending || pending === true || blocked || !dispatch) return
+    const { invoice } = await omie.requestInvoice(engine.getOrder(state, dispatch.salesOrderId))
+    shipping.invoiceDispatch(state, dispatchId, pending.id, invoice)
+    ui.notify('success', `${invoice} emitida no Omie`, `${dispatch.id} faturado`)
   }
 
   const createMaintenance = (assetId: string, type: MaintenanceOrder['type'], description: string, estimatedCost = 1500, categoryId = 'BC-OPER', period = engine.today().slice(0, 7)) => run(() => {
@@ -293,8 +304,6 @@ export const useErpStore = defineStore('erp', () => {
   const undoPick = bind(enterprise.undoPick, op => `${op.id}: separação desfeita`)
   const createOpportunity = bind(enterprise.createOpportunity, opportunity => `${opportunity.id} criada`)
   const updateOpportunity = bind(enterprise.updateOpportunity, 'Oportunidade atualizada')
-  const setSalesGoal = bind(enterprise.setSalesGoal, 'Meta anual gravada')
-  const requestOpportunityChange = bind(engineering.requestChangeForOpportunity, change => `${change.id} pedido a partir da oportunidade`)
   const moveOpportunity = (id: string, stage: Opportunity['stage'], reason?: string) =>
     run(() => enterprise.moveOpportunity(state, id, stage, actor(), reason), opportunity => `${opportunity.id}: ${opportunity.stage}`)
   const advanceOpportunity = bind(enterprise.advanceOpportunity, opportunity => `${opportunity.id}: ${opportunity.stage}`)
@@ -331,10 +340,10 @@ export const useErpStore = defineStore('erp', () => {
   const confirmSalesOrder = bind(enterprise.confirmSalesOrder, order => `${order.id} confirmado${order.omieId ? ` e enviado ao Omie (${order.omieId})` : ''}`)
   const changeSalesOrderLine = bind(enterprise.changeSalesOrderLine, 'Linha do pedido alterada')
   const cancelSalesOrder = bind(enterprise.cancelSalesOrder, order => `${order.id} cancelado`)
-  const sentMessage = (proposal: Proposal) => proposal.status === 'Em aprovação' ? `${proposal.id} aguarda a aprovação do desconto` : `${proposal.id} enviada ao cliente`
+  const sentMessage = (proposal: Proposal) => proposal.status === 'Rascunho' ? `${proposal.id} salva como rascunho` : proposal.status === 'Em aprovação' ? `${proposal.id} aguarda a aprovação do desconto` : `${proposal.id} enviada ao cliente`
   const createProposalWithItems = bind(commercial.createProposalWithItems, sentMessage)
   const createDirectProposal = (input: commercial.ProposalDraftInput & { partnerId: string }) =>
-    run(() => commercial.createDirectProposal(state, { ...input, ownerId: ui.sessionUserId, tenantId: ui.activeTenantId }, actor()), sentMessage)
+    run(() => commercial.createDirectProposal(state, { ...input, ownerId: ui.sessionUserId, tenantId: ui.activeTenantId, companyId: state.partners.find(entry => entry.id === input.partnerId)?.companyId }, actor()), sentMessage)
   const editProposalItems = bind(commercial.editProposalItems, proposal => `Versão ${proposal.version} enviada ao cliente`)
   const setProposalConditions = bind(enterprise.setProposalConditions, 'Proposta atualizada')
   const moveSalesStage = (id: string, target: enterprise.SalesStage, reason = '') => run(() => commercial.moveSalesStage(state, id, target, reason, actor()), proposal => {
@@ -346,8 +355,15 @@ export const useErpStore = defineStore('erp', () => {
     return `Proposta em ${stage}`
   })
   const cancelSalesDocument = bind(commercial.cancelSalesDocument, 'Proposta cancelada')
-  const saveSalesGoal = (tenant: string, year: number, months: number[]) => run(() => commercial.saveSalesGoal(state, tenant, year, months, actor()), 'Meta gravada. Vale para o faturamento depois da aprovação da gestão')
-  const requestPap = bind(commercial.requestPap, change => `${change.id} enviado para Engenharia`)
+  /** `companyId` vazio é "Todas as empresas": cada mês aberto é dividido igualmente entre as empresas ativas. */
+  const saveSalesGoal = (tenant: string, companyId: string, year: number, months: number[]) => as(name => commercial.saveSalesGoal(state, tenant, companyId, year, months, name), 'Meta gravada. Vale para o faturamento depois da aprovação de outra pessoa', 'modulo.crm.gerir')
+  const requestPap = bind(commercial.requestPap, pap => `${pap.id} enviado para Engenharia, em avaliação`)
+  const requestProjectEvaluation = (opportunityId: string, input: { title: string; deadline: string }) => as(name => commercial.requestProjectEvaluation(state, opportunityId, input, name), request => `${request.id} enviado para avaliação da Gestão`, 'modulo.crm.gerir')
+  const decideProjectRequest = (id: string, decision: 'Aprovada' | 'Recusada', note: string, ownerId: string) => run(() => {
+    if (!hasFullAccess(ui.role)) throw new Error('Somente a Gestão decide a avaliação de projeto')
+    return commercial.decideProjectRequest(state, id, decision, note, ownerId, actor())
+  }, request => request.status === 'Aprovada' ? `${request.id} aprovada: projeto ${request.projectId} criado` : `${request.id} recusada`)
+  const requestOpportunityDemand = (opportunityId: string, input: Parameters<typeof commercial.requestOpportunityDemand>[2]) => as(name => commercial.requestOpportunityDemand(state, opportunityId, input, name), demand => `${demand.id} enviada para Suprimentos`, 'modulo.crm.gerir')
   const createClient = (input: commercial.NewClientInput) => run(() => commercial.createClient(state, input, ui.sessionUserId, actor()), partner => `${partner.name} cadastrado`)
   const saveClientRegistration = bind(partners.saveClientRegistration, 'Cadastro salvo')
 
@@ -357,7 +373,7 @@ export const useErpStore = defineStore('erp', () => {
   const saveDiscovery = bind(enterprise.saveDiscovery, 'Discovery salvo')
   const startImplementation = bind(enterprise.startImplementation, opportunity => `${opportunity.id}: implantação iniciada`)
   const completeActivity = bind(enterprise.completeActivity, 'Atividade concluída com evidência')
-  const approveSalesGoal = (tenant: string, year: number) => as(name => enterprise.approveSalesGoal(state, tenant, year, name), 'Meta aprovada: vale para o faturamento', 'crm.meta.aprovar')
+  const approveSalesGoal = (tenant: string, companyIds: string[], year: number) => as(name => commercial.approveSalesGoals(state, tenant, companyIds, year, name), goals => goals.length > 1 ? `${goals.length} metas aprovadas: valem para o faturamento` : 'Meta aprovada: vale para o faturamento', 'crm.meta.aprovar')
   const reviewEffort = (id: string, decision: 'validate' | 'return', reason = '') => run(() => {
     requireFeature('crm.evidencia.revisar')
     const record = state.effortRecords.find(entry => entry.id === id)
@@ -368,6 +384,7 @@ export const useErpStore = defineStore('erp', () => {
   const saveSellerLink = (input: Parameters<typeof crmEffort.saveSellerLink>[1]) => as(name => crmEffort.saveSellerLink(state, input, name), 'Vínculo comercial salvo', 'crm.regua.gerir')
   const saveEffortRule = (input: Parameters<typeof crmEffort.saveEffortRule>[1]) => as(name => crmEffort.saveEffortRule(state, input, name), 'Régua salva com a nova vigência', 'crm.regua.gerir')
   const assignPartnerOwner = (partnerId: string, ownerId: string, since: string) => as(name => crmRoutine.assignPartnerOwner(state, partnerId, ownerId, since, name), 'Responsável da carteira atualizado', 'crm.carteira.gerir')
+  const assignLegacyIssueOwner = (issueId: string, ownerId: string) => as(name => crmRoutine.assignLegacyIssueOwner(state, issueId, ownerId, name), 'Vendedor atribuído à oportunidade importada', 'crm.carteira.gerir')
   const setCommercialClass = (partnerId: string, commercialClass: Parameters<typeof crmRoutine.setCommercialClass>[2]) => as(name => crmRoutine.setCommercialClass(state, partnerId, commercialClass, name), 'Classe comercial atualizada', 'crm.carteira.gerir')
   const createChannelCase = (input: Parameters<typeof crmRoutine.createChannelCase>[1]) => as(name => crmRoutine.createChannelCase(state, input, name), record => `${record.id} registrado`, 'modulo.crm.gerir')
   const answerChannelCase = (id: string, answer: string) => as(name => crmRoutine.answerChannelCase(state, id, answer, name), 'Atendimento respondido', 'modulo.crm.gerir')
@@ -565,6 +582,7 @@ export const useErpStore = defineStore('erp', () => {
   const addPartnerAddress = bind(partners.addAddress, 'Endereço incluído')
   const addPartnerPattern = bind(partners.addPartnerPattern, pattern => `${pattern.name} incluído`)
   const removePartnerPattern = bind(partners.removePartnerPattern, 'Padrão excluído')
+  const updatePartnerPattern = bind(partners.updatePartnerPattern, 'Dados da empresa do padrão salvos')
   const addPatternFiles = bind(partners.addPatternFiles, 'Arquivos inseridos')
   const removePatternFile = bind(partners.removePatternFile, 'Arquivo removido')
   const addPartnerRole = bind(partners.addRole, partner => `${partner.name} atualizado`)
@@ -580,6 +598,24 @@ export const useErpStore = defineStore('erp', () => {
     run(() => serviceCatalog.setServiceStatus(state, id, status, actor()), status === 'Ativo' ? 'Serviço reativado' : 'Serviço inativado')
   const openServiceRoutingChange = (serviceId: string, itemIds: string[], mode: 'mesmos' | 'novo') =>
     run(() => serviceCatalog.openServiceRoutingChange(state, serviceId, itemIds, mode, actor(), ui.role), result => mode === 'novo' ? 'Serviço novo criado e apontado nos rascunhos escolhidos' : `Rascunho aberto em ${result.revisionIds.length} produto(s)`)
+  const draftNote = (count: number) => count ? ` Rascunho de versão em ${count} produto(s); a revisão liberada não muda.` : ''
+  const createProductionService = (input: serviceCatalog.ProductionServiceInput) =>
+    run(() => serviceCatalog.createProductionService(state, tenantId(), input, actor()), service => `${service.code} criado`)
+  const updateProductionService = (id: string, input: serviceCatalog.ProductionServiceEdit, choice?: serviceCatalog.RemovedProductChoice) =>
+    run(() => serviceCatalog.updateProductionService(state, id, input, choice, actor(), ui.role), result => result.newServiceId ? `Serviço novo criado para os produtos que continuam.${draftNote(result.revisionIds.length)}` : `Serviço alterado.${draftNote(result.revisionIds.length)}`)
+  const removeService = (id: string) =>
+    run(() => serviceCatalog.removeService(state, id, actor(), ui.role), result => `Serviço excluído.${draftNote(result.revisionIds.length)}`)
+  const saveServiceInstructionSteps = (id: string, steps: serviceCatalog.InstructionStepInput[]) =>
+    run(() => serviceCatalog.saveServiceInstructionSteps(state, id, steps, actor(), ui.role), result => `Instrução v${result.version} salva.${draftNote(result.revisionIds.length)}`)
+  const definitionFeature: FunctionalityId = 'produtos.manufatura.gerir'
+  const saveProductionSector = (id: string | undefined, nameValue: string, subsectorIds: string[]) =>
+    as(name => id ? definitions.updateProductionSector(state, id, nameValue, subsectorIds, name) : definitions.createProductionSector(state, tenantId(), nameValue, subsectorIds, name), sector => `Setor ${sector.name} salvo`, definitionFeature)
+  const saveProductionSubsector = (id: string | undefined, nameValue: string, sectorId: string) =>
+    as(name => id ? definitions.updateProductionSubsector(state, id, nameValue, sectorId, name) : definitions.createProductionSubsector(state, tenantId(), nameValue, sectorId, name), subsector => `Subsetor ${subsector.name} salvo`, definitionFeature)
+  const saveProductionStage = (id: string | undefined, nameValue: string) =>
+    as(name => id ? definitions.updateProductionStage(state, id, nameValue, name) : definitions.createProductionStage(state, tenantId(), nameValue, name), stage => `Etapa ${stage.name} salva`, definitionFeature)
+  const removeProductionDefinition = (kind: definitions.DefinitionKind, id: string) =>
+    as(name => definitions.removeProductionDefinition(state, kind, id, name), plan => `${plan.name} removido${plan.services.length ? ` com ${plan.services.length} serviço(s)` : ''}`, definitionFeature)
   const createAsset = bind(enterprise.createAsset, asset => `${asset.name} cadastrado`)
   const createResource = (input: { name: string; kind: Resource['kind']; dailyMinutes: number; hourlyRate?: number }) =>
     run(() => resources.createResource(state, { ...input, tenantId: tenantId() }, actor()), resource => `${resource.name} cadastrado`)
@@ -606,12 +642,45 @@ export const useErpStore = defineStore('erp', () => {
       }
       return action(actor(), ui.role)
     }, success)
-  const releaseRevision = (revisionId: string, validFrom?: string) => as((name) => enterprise.releaseRevision(state, revisionId, name, validFrom), revision => `Versão ${revision.code} liberada`, 'produtos.revisao.liberar')
-  const rejectRevision = (revisionId: string, reason: string) => as((name) => enterprise.rejectRevision(state, revisionId, reason, name), revision => `Versão ${revision.code} rejeitada`, 'produtos.revisao.liberar')
+
+  /* Planejamento: OP gerada à mão por produto e áreas de produção com pessoas */
+  const PLANNING: FunctionalityId = 'modulo.planejamento.gerir'
+  /** Avisa as propostas que a regra do planejamento levou para Em produção. */
+  function withStageNotice<T>(action: () => T): T {
+    const before = new Map(state.proposals.map(entry => [entry.id, enterprise.proposalSalesStage(state, entry)]))
+    const result = action()
+    const advanced = state.proposals.filter(entry => before.get(entry.id) === 'Em planejamento' && enterprise.proposalSalesStage(state, entry) === 'Em produção')
+    if (result && advanced.length) setTimeout(() => ui.notify('info', `${advanced.map(entry => entry.id).join(', ')} em produção`, 'Todas as linhas viraram OP ou têm estoque reservado'), 0)
+    return result
+  }
+  const generatePlannedOrder = (input: planning.GenerateInput) => withStageNotice(() =>
+    as(name => planning.generatePlannedOrder(state, input, name), op => `${op.id} gerada: ${op.quantity} un. de ${itemLabel(op.itemId)}`, PLANNING))
+  const cancelPlannedOrder = (opId: string) =>
+    as(name => planning.cancelPlannedOrder(state, opId, name), record => `${record.id} cancelada: os itens voltaram à programação`, PLANNING)
+  const reschedulePlannedOrder = (opId: string, input: { startDate?: string; endDate?: string }) =>
+    as(name => planning.reschedulePlannedOrder(state, opId, input, name), op => `${op.id} reprogramada`, PLANNING)
+  const reservePlanningStock = (lineId: string, quantity: number) => withStageNotice(() =>
+    as(name => planning.reservePlanningStock(state, lineId, quantity, name), quantity > 0 ? 'Reserva salva' : 'Reserva desfeita', PLANNING))
+  const createStockProduction = (input: Omit<planning.StockProductionInput, 'tenantId'>) =>
+    as(name => planning.createStockProduction(state, { ...input, tenantId: tenantId() || engine.DEFAULT_TENANT }, name), request => `Produção sugerida para ${item(request.itemId).code}`, PLANNING)
+  const setStockProductionQuantity = (requestId: string, quantity: number) =>
+    as(name => planning.setStockProductionQuantity(state, requestId, quantity, name), undefined, PLANNING)
+  const demandPlanningComponent = (lineId: string, componentId: string) =>
+    as(name => planning.demandPlanningComponent(state, lineId, componentId, name), demand => `Compra demandada (${demand.id})`, PLANNING)
+  const producePlanningComponent = (lineId: string, componentId: string) =>
+    as(name => planning.producePlanningComponent(state, lineId, componentId, tenantId() || engine.DEFAULT_TENANT, name), request => `Produção sugerida para ${item(request.itemId).code}`, PLANNING)
+  const createProductionArea = (subsectorId: string, personIds: string[]) =>
+    as(name => planning.createProductionArea(state, { tenantId: tenantId() || engine.DEFAULT_TENANT, subsectorId, personIds }, name), 'Área adicionada', PLANNING)
+  const setAreaPeople = (areaId: string, personIds: string[]) =>
+    as(name => planning.setAreaPeople(state, areaId, personIds, name), 'Pessoas da área salvas', PLANNING)
+  const removeProductionArea = (areaId: string) =>
+    as(name => planning.removeProductionArea(state, areaId, name), 'Área removida', PLANNING)
+
   const newRevision = (itemId: string, notes = '') => as((name, role) => catalog.openBomVersion(state, itemId, notes, name, role), revision => `Versão ${revision.code} aberta em rascunho`, 'produtos.manufatura.gerir')
-  const toggleRevisionCheck = (revisionId: string, label: string) => as((_name, role) => catalog.toggleRevisionCheck(state, revisionId, label, role), undefined, 'produtos.manufatura.gerir')
   const setBomLine = (revisionId: string, componentId: string, quantity: number, loss?: number) => as((name, role) => catalog.setBomLine(state, revisionId, componentId, quantity, name, role, loss), undefined, 'produtos.manufatura.gerir')
   const removeBomLine = (revisionId: string, componentId: string) => as((name, role) => catalog.removeBomLine(state, revisionId, componentId, name, role), undefined, 'produtos.manufatura.gerir')
+  const setKitService = (revisionId: string, serviceId: string, quantity: number) => as((name, role) => catalog.setKitService(state, revisionId, serviceId, quantity, name, role), undefined, 'produtos.manufatura.gerir')
+  const removeKitService = (revisionId: string, serviceId: string) => as((name, role) => catalog.removeKitService(state, revisionId, serviceId, name, role), undefined, 'produtos.manufatura.gerir')
   const discardBomVersion = (revisionId: string) => as((name, role) => catalog.discardBomVersion(state, revisionId, name, role), 'Versão descartada', 'produtos.manufatura.gerir')
 
   const createCatalogItem = (input: catalog.NewItemInput) => as((name, role) => catalog.createItem(state, input, name, role), item => `${item.code} salvo em criação`, 'produtos.nucleo.gerir')
@@ -622,25 +691,47 @@ export const useErpStore = defineStore('erp', () => {
   const updateItemBranch = (itemId: string, branch: string, patch: Parameters<typeof catalog.updateBranch>[3]) => as((name, role) => catalog.updateBranch(state, itemId, branch, patch, name, role), 'Filial salva', 'produtos.estoque.gerir')
   const addItemConversion = (itemId: string, conversion: UnitConversion) => as((name, role) => catalog.addConversion(state, itemId, conversion, name, role), 'Conversão adicionada', 'produtos.estoque.gerir')
   const removeItemConversion = (itemId: string, index: number) => as((name, role) => catalog.removeConversion(state, itemId, index, name, role), 'Conversão removida', 'produtos.estoque.gerir')
-  const requestKeyChange = (itemId: string, field: 'unit' | 'ncm' | 'name' | 'class', to: string, reason: string, origin: { module: string; id: string }) => as((name, role) => catalog.requestKeyChange(state, itemId, field, to, reason, name, role, origin), 'Alteração enviada para aprovação', field === 'ncm' ? 'produtos.fiscal.gerir' : 'produtos.nucleo.gerir')
-  const requestInactivation = (itemId: string, reason: string) => as((name, role) => catalog.requestInactivation(state, itemId, reason, name, role), 'Inativação enviada para aprovação', 'produtos.ciclo.gerir')
-  const approveInactivation = (itemId: string) => as((name, role) => catalog.approveInactivation(state, itemId, name, role), 'Item inativado. O que já estava aberto segue', 'produtos.ciclo.gerir')
-  const rejectInactivation = (itemId: string, reason: string) => as((name, role) => catalog.rejectInactivation(state, itemId, reason, name, role), 'Inativação recusada', 'produtos.ciclo.gerir')
+  const updateItemSupplies = (itemId: string, patch: catalog.SuppliesPatch) => as((name, role) => catalog.updateSupplies(state, itemId, patch, name, role), 'Suprimentos salvos', 'produtos.estoque.gerir')
+  const updateRoutingEntry = (itemId: string, patch: { entryLocation: string; serial: boolean }) => as((name, role) => catalog.updateRoutingEntry(state, itemId, patch, name, role), 'Entrada do roteiro salva', 'produtos.manufatura.gerir')
   const setItemUsage = (itemId: string, usage: catalog.ItemUsage) => as((name, role) => catalog.setItemUsage(state, itemId, usage, name, role), 'Indicadores de uso salvos', 'produtos.nucleo.gerir')
-  const decideKeyChange = (itemId: string, requestId: string, approve: boolean, note: string) => as((name, role) => catalog.decideKeyChange(state, itemId, requestId, approve, note, name, role), approve ? 'Exceção aprovada e aplicada' : 'Exceção recusada', 'produtos.excecao_campo_chave.decidir')
-  const submitItem = (itemId: string) => as((name, role) => catalog.submitItem(state, itemId, name, role), 'Item enviado para homologação', 'produtos.nucleo.gerir')
-  const approveItem = (itemId: string, approval: ApprovalRole) => as((name, role) => catalog.approveItem(state, itemId, approval, name, role), result => result === 'Ativo' ? 'Aprovação registrada: item ativado' : 'Aprovação registrada', `produtos.homologar.${approval}` as FunctionalityId)
-  const finishActivation = (itemId: string) => as((name, role) => catalog.finishActivation(state, itemId, name, role), 'Item ativado')
-  const returnItem = (itemId: string, reason: string) => as((name, role) => catalog.returnItem(state, itemId, reason, name, role), 'Item devolvido para Em criação')
-  const blockItem = (itemId: string, reason: string) => as((name, role) => catalog.blockItem(state, itemId, reason, name, role), 'Item bloqueado')
-  const reactivateItem = (itemId: string, reason: string) => as((name, role) => catalog.reactivateItem(state, itemId, reason, name, role), 'Item reativado')
-  const obsoleteItem = (itemId: string, reason: string) => as((name, role) => catalog.obsoleteItem(state, itemId, reason, name, role), 'Item obsoletado')
-  const inactivateItem = (itemId: string, reason: string) => as((name, role) => catalog.inactivateItem(state, itemId, reason, name, role), 'Item inativado')
+
+  /* Ciclo do produto: Em criação ou revisão → Ativo → Inativo. Quem tem produtos.ciclo.gerir abre a revisão, publica e inativa. */
+  const companyName = (companyId?: string) => engine.companyOf(state, tenantId(), companyId)?.tradeName ?? 'empresa padrão'
+  const openItemRevision = (itemId: string) => as((name, role) => catalog.openItemRevision(state, itemId, name, role), draft => `Revisão aberta a partir da v${draft.catalog?.publishedVersion ?? 0}. A versão publicada segue valendo até a próxima publicação`, 'produtos.ciclo.gerir')
+  const discardItemRevision = (itemId: string) => as((name, role) => catalog.discardItemRevision(state, itemId, name, role), 'Revisão descartada. A versão publicada segue como estava', 'produtos.ciclo.gerir')
+  const publishProduct = (itemId: string, validFrom?: string) => as((name, role) => {
+    const result = productRecord.publishProduct(state, itemId, name, role, validFrom)
+    engine.addSyncLog(state, {
+      entity: 'Produto', reference: result.item.code, direction: 'Thalamus → Omie', status: 'pendente',
+      message: `Versão v${result.version} na fila para o Omie da ${companyName(result.item.companyId)}`,
+    }, tenantId(), result.item.companyId)
+    return result
+  }, result => `${result.item.code}: versão v${result.version} publicada`, 'produtos.ciclo.gerir')
+  const inactivateProduct = (itemId: string, justification: string) => as((name, role) => productRecord.inactivateProduct(state, itemId, justification, name, role), 'Produto inativado. O que já estava aberto segue', 'produtos.ciclo.gerir')
+  const saveInspectionSteps = (itemId: string, steps: serviceCatalog.InstructionStepInput[]) => as((name, role) => productRecord.saveInspectionSteps(state, itemId, steps, name, role), 'Parâmetros de inspeção salvos', 'produtos.manufatura.gerir')
+
+  /* Pedidos de revisão (PAP): porta de entrada da revisão. Aceito, abre a mudança de engenharia. */
+  const createRevisionRequest = (input: revisions.RevisionRequestInput) => as(name => revisions.createRevisionRequest(state, input, name, tenantId()), pap => `${pap.id} criado em avaliação`, 'produtos.manufatura.gerir')
+  const updateRevisionRequest = (id: string, patch: { title?: string; deadline?: string; scope?: string }) => as(name => revisions.updateRevisionRequest(state, id, patch, name), 'Pedido atualizado', 'produtos.manufatura.gerir')
+  const compileRevisionScope = (id: string) => run(() => revisions.compileScope(state, id))
+  const directRevisionRequest = (id: string, decision: 'Aceitar' | 'Recusar', feedback = '') => as(name => revisions.directRevisionRequest(state, id, decision, feedback, name), pap => pap.status === 'Recusado' ? `${pap.id} recusado` : `${pap.id} aceito: mudança ${pap.changeId} aberta`, 'produtos.ciclo.gerir')
+  const concludeRevisionRequest = (id: string) => as(name => revisions.concludeRevisionRequest(state, id, name), pap => `${pap.id} concluído`, 'produtos.ciclo.gerir')
+  const savePapTask = (id: string, input: revisions.PapTaskInput) => as(name => revisions.savePapTask(state, id, input, name), 'Tarefa salva', 'produtos.manufatura.gerir')
+  /** O responsável conclui a própria tarefa mesmo sem gerir Produtos; quem gere conclui qualquer uma. */
+  const setPapTaskStatus = (id: string, taskId: string, status: 'Em andamento' | 'Concluído') => run(() => {
+    const task = revisions.findRevisionRequest(state, id).tasks.find(entry => entry.id === taskId)
+    if (task?.responsibleId !== activeUser()?.id) requireFeature('produtos.manufatura.gerir')
+    return revisions.setPapTaskStatus(state, id, taskId, status, actor())
+  }, task => `Tarefa ${task.status === 'Concluído' ? 'concluída' : 'reaberta'}`)
+  const removePapTask = (id: string, taskId: string) => as(name => revisions.removePapTask(state, id, taskId, name), 'Tarefa removida', 'produtos.manufatura.gerir')
   const deleteItem = (itemId: string, reason: string) => as((name, role) => catalog.deleteItem(state, itemId, reason, name, role), kind => kind === 'física' ? 'Item apagado: nunca tinha sido usado' : 'Item excluído logicamente: o histórico fica preservado')
   const restoreItem = (itemId: string) => as((name, role) => catalog.restoreItem(state, itemId, name, role), 'Item restaurado')
   const createClass = (nameValue: string, parentId?: string) => as((name, role) => catalog.createClass(state, nameValue, parentId, name, role), node => `${node.name} criado`)
   const renameClass = (classId: string, nameValue: string) => as((name, role) => catalog.renameClass(state, classId, nameValue, name, role), 'Nó renomeado')
   const removeClass = (classId: string) => as((name, role) => catalog.removeClass(state, classId, name, role), 'Nó removido')
+  const describeClass = (classId: string, description: string) => as((name, role) => catalog.describeClass(state, classId, description, name, role), 'Descrição salva')
+  const saveAttributeDefinition = (input: catalog.AttributeInput & { classIds: string[] }) => as((name, role) => catalog.saveAttributeDefinition(state, input, name, role), def => `Atributo ${def.label} salvo`)
+  const removeAttributeDefinition = (key: string) => as((name, role) => catalog.removeAttributeDefinition(state, key, name, role), 'Atributo removido')
 
   type ExtArgs<F> = F extends (state: ErpState, ...args: infer A) => unknown ? Required<A> extends [...infer Rest, string, Role] ? Rest : never : never
   /** Liga uma regra das camadas estendidas: estado, usuário e papel entram sozinhos. */
@@ -684,7 +775,7 @@ export const useErpStore = defineStore('erp', () => {
   const savePackaging = ext(engineering.savePackaging, 'Embalagem salva')
   const createChange = ext(engineering.createChange, change => `${change.id} solicitada`)
   const updateChange = ext(engineering.updateChange, 'Mudança atualizada')
-  const openChangeRevision = ext(engineering.openChangeRevision, revision => `Versão ${revision.code} vinculada à mudança`)
+  const openChangeRevision = ext(engineering.openChangeRevision, draft => `Revisão de ${draft.code} vinculada à mudança`, 'produtos.manufatura.gerir')
   const moveChange = ext(engineering.moveChange, change => `${change.id} · ${change.stage}`)
   const resolveFiscalConflict = ext(engineering.resolveFiscalConflict, 'Conflito fiscal resolvido')
 
@@ -706,26 +797,27 @@ export const useErpStore = defineStore('erp', () => {
     }, result => result === 'conflito' ? 'O Omie mudou o fiscal e há alteração local pendente: conflito aberto' : result === 'aplicado' ? 'Alteração fiscal recebida do Omie' : 'O Omie já estava igual')
   }
 
-  type BulkAction = 'submit' | 'approve' | 'block' | 'obsolete' | 'reclassify'
+  type BulkAction = 'publish' | 'reclassify'
   /** Executa a mesma ação em vários itens; cada item passa pelas mesmas regras e as recusas voltam com o motivo. */
-  function bulkItems(ids: string[], action: BulkAction, payload: { reason?: string; classId?: string } = {}) {
+  function bulkItems(ids: string[], action: BulkAction, payload: { classId?: string } = {}) {
     const done: string[] = []
     const failed: { code: string; reason: string }[] = []
+    const feature: FunctionalityId = action === 'publish' ? 'produtos.ciclo.gerir' : 'produtos.nucleo.gerir'
+    if (!can(feature)) {
+      ui.notify('error', 'Nenhum item atualizado', 'Seu perfil não possui esta funcionalidade')
+      return { done, failed }
+    }
     for (const id of ids) {
       const target = state.items.find(entry => entry.id === id)
       if (!target) continue
       try {
-        if (action === 'submit') catalog.submitItem(state, id, actor(), ui.role)
-        if (action === 'block') catalog.blockItem(state, id, payload.reason ?? '', actor(), ui.role)
-        if (action === 'obsolete') catalog.obsoleteItem(state, id, payload.reason ?? '', actor(), ui.role)
-        if (action === 'approve') {
-          const pending = catalog.requiredApprovals(target).filter(role => !target.catalog?.approvals[role] && catalog.canApprove(ui.role, role))
-          if (!pending.length) throw new Error('Nenhuma aprovação pendente para o seu papel')
-          for (const role of pending) catalog.approveItem(state, id, role, actor(), ui.role)
+        if (action === 'publish') {
+          const result = productRecord.publishProduct(state, id, actor(), 'Admin')
+          engine.addSyncLog(state, { entity: 'Produto', reference: target.code, direction: 'Thalamus → Omie', status: 'pendente', message: `Versão v${result.version} na fila para o Omie da ${companyName(target.companyId)}` }, tenantId(), target.companyId)
         }
         if (action === 'reclassify') {
-          const current = catalog.catalogOf(target)
-          catalog.updateCore(state, id, { name: target.name, type: target.type, unit: target.unit, classId: payload.classId ?? current.classId }, actor(), ui.role)
+          const current = catalog.catalogOf(catalog.editTarget(state, id))
+          catalog.updateCore(state, id, { name: target.name, type: target.type, unit: target.unit, classId: payload.classId ?? current.classId }, actor(), 'Admin')
         }
         done.push(target.code)
       } catch (error) {
@@ -737,16 +829,22 @@ export const useErpStore = defineStore('erp', () => {
     return { done, failed }
   }
 
+  /** Reenvio manual do cadastro publicado ao Omie da empresa do produto (simulação do envio). */
   function publishItem(itemId: string) {
     const entry = item(itemId)
-    const { id } = engine.addSyncLog(state, { entity: 'Produto', reference: entry.code, direction: 'Thalamus → Omie', status: 'pendente', message: 'Enviando cadastro…' })
-    ui.notify('info', 'Enviando cadastro ao Omie…')
+    const company = companyName(entry.companyId)
+    const { id, status } = engine.addSyncLog(state, { entity: 'Produto', reference: entry.code, direction: 'Thalamus → Omie', status: 'pendente', message: `Enviando cadastro ao Omie da ${company}…` }, tenantId(), entry.companyId)
+    if (status === 'ignorado') {
+      ui.notify('error', 'Envio não feito', state.syncLogs.find(log => log.id === id)?.message)
+      return
+    }
+    ui.notify('info', `Enviando cadastro ao Omie da ${company}…`)
     setTimeout(() => {
       const sync = state.syncLogs.find(log => log.id === id)
       if (!sync) return
       sync.status = 'sincronizado'
-      sync.message = `Cadastro${entry.revision ? ` revisão ${entry.revision}` : ''} atualizado no Omie`
-      ui.notify('success', `${entry.code} sincronizado com o Omie`)
+      sync.message = `Cadastro v${entry.catalog?.publishedVersion ?? 1} atualizado no Omie da ${company}`
+      ui.notify('success', `${entry.code} sincronizado com o Omie da ${company}`)
     }, 1500)
   }
 
@@ -799,28 +897,33 @@ export const useErpStore = defineStore('erp', () => {
     state, customerName, partnerName, serviceName, item, itemLabel, resourceName, stage, progress, risks, opsOf, available, reserved, incoming, tasks,
     machineState, eventsOf, can, isAccessAdministrator, isPlatformMaster, effectiveProfiles, previewProfile, enterPlatform, enterCompany, saveAccessProfile, createAccessProfile, assignProfile,
     createTenant, saveCompany, setCompanyStatus, saveOmieKey, removeOmieKey,
-    planOrder, syncOmie, advanceRequisition, pickOp, scheduleOp, adjustStock, startOperation,
-    pauseOperation, reportProduction, finishOperation, approveFirstPiece, raiseAlert, resolveAlert, approveInspection, rejectInspection,
-    updateNc, confirmShipment, shipOrder, createMaintenance, advanceMaintenance, retrySync, resetDemo,
-    newRevision, toggleRevisionCheck, publishItem, createRequisition, releaseRevision, undoPick, eventsFor, userName,
+    syncOmie, advanceRequisition,
+    generatePlannedOrder, cancelPlannedOrder, reschedulePlannedOrder, reservePlanningStock, createStockProduction, setStockProductionQuantity,
+    demandPlanningComponent, producePlanningComponent, createProductionArea, setAreaPeople, removeProductionArea, pickOp, adjustStock, startOperation,
+    pauseOperation, reportProduction, finishOperation, approveFirstPiece, raiseAlert, resolveAlert, registerInspection, approveInspection, rejectInspection,
+    updateNc, packShipment, setDispatchWeight, setDispatchCarrier, collectShipment, createMaintenance, advanceMaintenance, retrySync, resetDemo,
+    newRevision, publishItem, createRequisition, undoPick, eventsFor, userName,
     createCatalogItem, updateItemCore, updateItemCommercial, updateItemFiscal, updateItemStock, updateItemBranch, addItemConversion, removeItemConversion,
-    requestKeyChange, decideKeyChange, submitItem, approveItem, finishActivation, returnItem, blockItem, reactivateItem, obsoleteItem, requestInactivation, approveInactivation, rejectInactivation, setItemUsage, inactivateItem,
-    deleteItem, restoreItem, createClass, renameClass, removeClass, bulkItems, setBomLine, removeBomLine, discardBomVersion,
+    updateItemSupplies, updateRoutingEntry, setItemUsage, openItemRevision, discardItemRevision, publishProduct, inactivateProduct, saveInspectionSteps,
+    createRevisionRequest, updateRevisionRequest, compileRevisionScope, directRevisionRequest, concludeRevisionRequest, savePapTask, setPapTaskStatus, removePapTask,
+    deleteItem, restoreItem, createClass, renameClass, removeClass, describeClass, saveAttributeDefinition, removeAttributeDefinition,
+    createProductionService, updateProductionService, removeService, saveServiceInstructionSteps,
+    saveProductionSector, saveProductionSubsector, saveProductionStage, removeProductionDefinition, bulkItems, setBomLine, removeBomLine, setKitService, removeKitService, discardBomVersion,
     addBarcode, removeBarcode, setMainBarcode, createPriceTable, setPrice, removePrice, setStandardCost, updateProductionLead,
     saveRoutingStep, removeRoutingStep, moveRoutingStep, addMedia, removeMedia, moveMedia, setMainMedia, linkProject, unlinkProject,
     addBenefit, removeBenefit, addReformEntry, removeReformEntry, addFiscalRule, removeFiscalRule, createModel, generateVariants,
     setMediaUsage, saveClassAttribute, removeClassAttribute, setItemAttributes, saveTooling, saveRevisionStep, removeRevisionStep, moveRevisionStep, copyRoutingFrom,
-    savePackaging, createChange, requestOpportunityChange, updateChange, openChangeRevision, moveChange, resolveFiscalConflict, pushFiscal, simulateOmieFiscal,
+    savePackaging, createChange, updateChange, openChangeRevision, moveChange, resolveFiscalConflict, pushFiscal, simulateOmieFiscal,
     createDemand, attendDemand, attendDemandFromStock, contractService, completeDemand, cancelDemand,
     createPurchaseOrder, selectQuote, cancelPurchaseOrder, advancePurchaseOrder,
-    createOpportunity, updateOpportunity, setSalesGoal, saveDiscovery, startImplementation, completeActivity, approveSalesGoal, reviewEffort, correctEffort, saveSellerLink, saveEffortRule, assignPartnerOwner, setCommercialClass, createChannelCase, answerChannelCase, linkChannelOrder, registerActivityViaMcp, crmViewer, crmSellers, moveOpportunity, advanceOpportunity, loseOpportunity, addActivity, addActivityAttachment, toggleActivity,
+    createOpportunity, updateOpportunity, saveDiscovery, startImplementation, completeActivity, approveSalesGoal, reviewEffort, correctEffort, saveSellerLink, saveEffortRule, assignPartnerOwner, assignLegacyIssueOwner, setCommercialClass, createChannelCase, answerChannelCase, linkChannelOrder, registerActivityViaMcp, crmViewer, crmSellers, moveOpportunity, advanceOpportunity, loseOpportunity, addActivity, addActivityAttachment, toggleActivity,
     createProposal, updateProposal, setProposalPattern, setProposalTransport, addProposalLine, updateProposalLine, removeProposalLine, advanceProposal, rejectProposal,
     cancelProposal, reviseProposal, confirmSalesOrder, changeSalesOrderLine, cancelSalesOrder, confirmDelivery,
-    createProposalWithItems, createDirectProposal, editProposalItems, setProposalConditions, moveSalesStage, cancelSalesDocument, saveSalesGoal, requestPap, createClient, saveClientRegistration,
+    createProposalWithItems, createDirectProposal, editProposalItems, setProposalConditions, moveSalesStage, cancelSalesDocument, saveSalesGoal, requestPap, requestProjectEvaluation, decideProjectRequest, requestOpportunityDemand, createClient, saveClientRegistration, updatePartnerPattern, myTasks,
     receivePurchase, decideReceipt, setWarrantyPolicy, approveWarrantyPolicy, setWarrantyStatus,
     createRental, updateRental, activateRental, returnRental, cancelRental, recordTraining, updateTraining,
     saveFacility, requestMovement, approveMovement, completeMovement, cancelMovement, openInventory, countInventoryLine, closeInventoryCount, resolveInventoryLine, setDepreciation,
-    saveRegistryEntry, setRegistryStatus, setOmieSource, rejectRevision,
+    saveRegistryEntry, setRegistryStatus, setOmieSource,
     createTechnicalOrder, scheduleTechnicalOrder, updateTechnicalOrder, addTechnicalPart, advanceTechnicalOrder, cancelTechnicalOrder,
     createProject, addMilestone, toggleMilestone, setProjectStatus, addProjectRisk, recordProjectResult,
     createBudget, distributeGroupBudget, setAnnualBudget, adjustBudget, createBudgetCategory, updateBudgetCategory, configureBudget, decideBudgetException, acknowledgeBudgetAlert, linkBudgetInvoice,

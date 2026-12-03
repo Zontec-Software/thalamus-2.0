@@ -1,27 +1,34 @@
 import { computed, reactive, ref, watch, type Ref } from 'vue'
-import { catalogOf, type ProductLifeTab } from '../../domain/catalog'
+import { catalogOf } from '../../domain/catalog'
 import { productFeature } from '../../domain/access'
 import { useErpStore } from '../../stores/erp'
 import type { CatalogLayer, Item, ItemLifecycle, Role } from '../../types/domain'
 
-/** Espelha a regra do domínio para travar o formulário antes de o usuário tentar salvar. */
+const capabilityLayer: Record<CatalogLayer, string> = {
+  nucleo: 'nucleo.gerir', estoque: 'estoque.gerir', unidades: 'estoque.gerir', manufatura: 'manufatura.gerir',
+  ferramental: 'ferramental.gerir', comercial: 'comercial.gerir', fiscal: 'fiscal.gerir', midia: 'midia.gerir',
+  projetos: 'projetos.gerir', ciclo: 'ciclo.gerir',
+}
+
+/**
+ * Espelha a regra do domínio para travar o formulário antes de o usuário tentar salvar.
+ * Recebe o que a tela mostra: a revisão aberta, o produto em criação ou a versão publicada (que só se lê).
+ */
 export function readOnly(item: Item, role: Role, layer: CatalogLayer) {
   const catalog = catalogOf(item)
-  void role // Mantém a assinatura estável para as abas enquanto a UI migra para funcionalidades.
-  const capabilityLayer: Record<CatalogLayer, string> = {
-    nucleo: 'nucleo.gerir', estoque: 'estoque.gerir', unidades: 'estoque.gerir', manufatura: 'manufatura.gerir',
-    ferramental: 'ferramental.gerir', comercial: 'comercial.gerir', fiscal: 'fiscal.gerir', midia: 'midia.gerir',
-    projetos: 'projetos.gerir', ciclo: 'ciclo.gerir',
-  }
-  return !!catalog.deletedAt || catalog.lifecycle === 'Inativo' || !useErpStore().can(productFeature(capabilityLayer[layer]))
+  void role
+  return !!catalog.deletedAt || catalog.lifecycle !== 'Em criação ou revisão' || !useErpStore().can(productFeature(capabilityLayer[layer]))
 }
 
 export const LIFE_TONE: Record<ItemLifecycle, string> = {
-  'Em criação': 'warning', 'Em homologação': 'info', Ativo: 'success', 'Alteração pendente': 'warning', 'Inativação pendente': 'warning', Bloqueado: 'danger', Obsoleto: 'neutral', Inativo: 'neutral',
+  'Em criação ou revisão': 'warning', Ativo: 'success', Inativo: 'neutral',
 }
 
+/** Tom da situação exibida: Em criação, Em revisão, Ativo ou Inativo. */
+export const SITUATION_TONE: Record<string, string> = { 'Em criação': 'warning', 'Em revisão': 'info', Ativo: 'success', Inativo: 'neutral', Excluído: 'neutral' }
+
 export const FLAG_TONE: Record<string, string> = {
-  'Sem NCM': 'danger', 'Sem CEST': 'danger', 'GTIN × NCM divergente': 'danger', 'Exceção pendente': 'warning', 'Versão em rascunho': 'info', Excluído: 'neutral',
+  'Sem NCM': 'danger', 'Sem CEST': 'danger', 'GTIN × NCM divergente': 'danger', 'Revisão aberta': 'info', 'Fiscal em conflito com o Omie': 'danger', Excluído: 'neutral',
 }
 
 export const PAGE_SIZES = [25, 50, 100]
@@ -80,10 +87,10 @@ export function activeFilterOp(op: HeaderFilterOp, kind: HeaderFilterKind = 'tex
   return ops.some(entry => entry.id === op) ? op : ops[0].id
 }
 
-export type HeaderFilterColumn = 'code' | 'name' | 'type' | 'class' | 'brand' | 'abc' | 'price' | 'model' | 'unit' | 'stock' | 'ncm' | 'gtin' | 'version' | 'updated' | 'lifecycle' | 'flags'
+export type HeaderFilterColumn = 'code' | 'name' | 'type' | 'class' | 'company' | 'brand' | 'abc' | 'price' | 'model' | 'unit' | 'stock' | 'ncm' | 'gtin' | 'version' | 'updated' | 'lifecycle' | 'flags'
 
 export function blankHeaderFilters(): Record<HeaderFilterColumn, { value: string; op: HeaderFilterOp }> {
-  const columns: HeaderFilterColumn[] = ['code', 'name', 'type', 'class', 'brand', 'abc', 'price', 'model', 'unit', 'stock', 'ncm', 'gtin', 'version', 'updated', 'lifecycle', 'flags']
+  const columns: HeaderFilterColumn[] = ['code', 'name', 'type', 'class', 'company', 'brand', 'abc', 'price', 'model', 'unit', 'stock', 'ncm', 'gtin', 'version', 'updated', 'lifecycle', 'flags']
   return Object.fromEntries(columns.map(id => [id, { value: '', op: 'contains' as HeaderFilterOp }])) as Record<HeaderFilterColumn, { value: string; op: HeaderFilterOp }>
 }
 
@@ -131,10 +138,11 @@ export function dateFilterMatches(actual: string | null | undefined, value: stri
   return day === needle
 }
 
-export type ListColumn = 'type' | 'class' | 'brand' | 'abc' | 'price' | 'model' | 'unit' | 'stock' | 'ncm' | 'gtin' | 'version' | 'updated' | 'flags'
+export type ListColumn = 'type' | 'class' | 'company' | 'brand' | 'abc' | 'price' | 'model' | 'unit' | 'stock' | 'ncm' | 'gtin' | 'version' | 'updated' | 'flags'
 export const LIST_COLUMNS: { id: ListColumn; label: string }[] = [
+  { id: 'class', label: 'Classe (Família)' },
   { id: 'type', label: 'Tipo' },
-  { id: 'class', label: 'Classificação' },
+  { id: 'company', label: 'Empresa' },
   { id: 'brand', label: 'Marca e linha' },
   { id: 'abc', label: 'Curva ABC' },
   { id: 'price', label: 'Preço (tabela padrão)' },
@@ -143,12 +151,12 @@ export const LIST_COLUMNS: { id: ListColumn; label: string }[] = [
   { id: 'stock', label: 'Saldo' },
   { id: 'ncm', label: 'NCM' },
   { id: 'gtin', label: 'EAN' },
-  { id: 'version', label: 'Versão do registro' },
+  { id: 'version', label: 'Versão publicada' },
   { id: 'updated', label: 'Alterado por' },
   { id: 'flags', label: 'Pendências' },
 ]
 
-const COLUMNS_KEY = 'thalamus-produtos-colunas'
+const COLUMNS_KEY = 'thalamus-produtos-colunas-v2'
 const savedColumns = (() => {
   try {
     const raw = JSON.parse(localStorage.getItem(COLUMNS_KEY) ?? 'null')
@@ -161,8 +169,6 @@ const savedColumns = (() => {
 /** Filtros da lista sobrevivem à ida e volta da página do item. */
 export const listState = reactive({
   query: '',
-  life: 'active' as ProductLifeTab,
-  lifecycle: '' as ItemLifecycle | '',
   classId: '',
   flag: '',
   brand: '',
@@ -171,7 +177,7 @@ export const listState = reactive({
   showDeleted: false,
   sort: 'code' as 'code' | 'name' | 'lifecycle' | 'stock' | 'updated',
   desc: false,
-  columns: savedColumns ?? ['type', 'class', 'stock', 'ncm', 'flags'] as ListColumn[],
+  columns: savedColumns ?? ['class', 'type', 'company'] as ListColumn[],
   headerFilters: blankHeaderFilters(),
 })
 

@@ -49,7 +49,7 @@ function saveCount() {
       <div v-for="op in picking" :key="op.id" class="list-row static" style="align-items:flex-start">
         <div>
           <strong>{{ op.id }} · {{ store.itemLabel(op.itemId) }} · {{ op.quantity }} un.</strong>
-          <span>Destino: {{ store.resourceName(op.resourceId) }} · pedido {{ op.salesOrderId }}</span>
+          <span>Destino: {{ store.resourceName(op.resourceId) }} · {{ op.salesOrderId ? `pedido ${op.salesOrderId}` : 'produção para estoque' }}</span>
           <span v-for="line in op.materials" :key="line.itemId">• {{ fmtNumber(line.required, 2) }} {{ store.item(line.itemId).unit }} {{ store.item(line.itemId).name }} <em class="cell-sub" style="display:inline">({{ store.item(line.itemId).location }})</em></span>
         </div>
         <button class="button small" @click="store.pickOp(op.id)">Confirmar separação</button>

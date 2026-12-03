@@ -4,7 +4,7 @@ import BaseModal from '../../components/BaseModal.vue'
 import { today } from '../../domain/engine'
 import { useErpStore } from '../../stores/erp'
 
-/** Concluir uma ação com a evidência do que aconteceu. Reunião e visita pedem os participantes; recompra, o próximo passo. */
+/** Concluir uma ação com a evidência do que aconteceu (ao menos 3 letras). Participantes são opcionais; recompra pede o próximo passo. */
 const props = defineProps<{ open: boolean; opportunityId: string; activityId: string }>()
 const emit = defineEmits<{ close: [] }>()
 const store = useErpStore()
@@ -14,7 +14,7 @@ const needsPeople = computed(() => activity.value?.type === 'Reunião' || activi
 const needsNext = computed(() => activity.value?.type === 'Recompra')
 const form = reactive({ summary: '', participants: '', nextStep: '' })
 watch(() => [props.open, props.activityId], () => Object.assign(form, { summary: '', participants: '', nextStep: '' }))
-const ready = computed(() => form.summary.trim().length >= 3 && (!needsPeople.value || !!form.participants.trim()) && (!needsNext.value || !!form.nextStep.trim()))
+const ready = computed(() => form.summary.replace(/[^\p{L}]/gu, '').length >= 3 && (!needsNext.value || !!form.nextStep.trim()))
 
 function save() {
   if (!activity.value || !ready.value) return
@@ -28,7 +28,7 @@ function save() {
 <template>
   <BaseModal :open="open" title="Evidência da ação" :subtitle="activity ? `${activity.type} · ${activity.text}` : ''" width="480px" @close="emit('close')">
     <div class="field"><label>Evidência</label><textarea v-model="form.summary" rows="4" placeholder="O que aconteceu e o resultado"></textarea></div>
-    <div v-if="needsPeople" class="field"><label>Participantes</label><input v-model="form.participants" placeholder="Quem esteve presente" /></div>
+    <div v-if="needsPeople" class="field"><label>Participantes</label><input v-model="form.participants" placeholder="Opcional: quem esteve presente" /></div>
     <div v-if="needsNext" class="field"><label>Próximo passo</label><input v-model="form.nextStep" placeholder="Vira uma tarefa de 3 dias" /></div>
     <template #footer>
       <button class="button secondary" @click="emit('close')">Cancelar</button>

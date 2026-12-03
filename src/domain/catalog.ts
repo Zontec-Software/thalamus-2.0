@@ -1,23 +1,76 @@
 import { hasFullAccess } from './access'
 import type { ErpState } from './engine'
-import { addDays, DomainError, log, nextId, now, today } from './engine'
+import { activeCompanies, addDays, DomainError, log, nextId, now, today } from './engine'
 import type {
-  ApprovalRole, AttributeDef, AttributeKind, BranchStock, CatalogLayer, Item, ItemCatalog, ItemClass, ItemLifecycle, ItemNature, ItemType, KeyChangeRequest,
-  ProductRevision, Role, UnitContext, UnitConversion,
+  AttributeDef, AttributeKind, BranchStock, CatalogLayer, Item, ItemCatalog, ItemClass, ItemLifecycle, ItemNature, ItemType,
+  ProductRevision, RevisionOrigin, Role, UnitContext, UnitConversion,
 } from '../types/domain'
 
-export const LIFECYCLE: ItemLifecycle[] = ['Em criação', 'Em homologação', 'Ativo', 'Alteração pendente', 'Inativação pendente', 'Bloqueado', 'Obsoleto', 'Inativo']
+export const LIFECYCLE: ItemLifecycle[] = ['Em criação ou revisão', 'Ativo', 'Inativo']
 
+/** Nomes do tipo; o código (00 a 08) é o do Omie e da escrituração. */
 export const ITEM_TYPE_LABEL: Record<ItemType, string> = {
-  '00': 'Mercadoria para Revenda',
-  '01': 'Matéria Prima',
+  '00': 'Revenda',
+  '01': 'Matéria-prima',
   '02': 'Embalagem',
-  '03': 'Produto em Processo',
-  '04': 'Produto Acabado',
-  '06': 'Produto Intermediário',
-  '07': 'Material de Uso e Consumo',
-  '08': 'Ativo Imobilizado',
+  '03': 'Produto em processo',
+  '04': 'Produto acabado',
+  '06': 'Produto intermediário',
+  '07': 'Material de uso e consumo',
+  '08': 'Ativo imobilizado',
 }
+
+export const ITEM_TYPE_DESCRIPTION: Record<ItemType, string> = {
+  '00': 'Comprado pronto e revendido sem passar pela produção.',
+  '01': 'Insumo consumido na fabricação dos produtos.',
+  '02': 'Material que embala e protege o produto.',
+  '03': 'Está em fabricação, ainda dentro de uma etapa.',
+  '04': 'Pronto para venda ou expedição.',
+  '06': 'Resultado de uma etapa, consumido na etapa seguinte.',
+  '07': 'Usado na operação sem compor o produto.',
+  '08': 'Bem durável da empresa, como máquina ou ferramenta.',
+}
+
+/** Blocos do cadastro que o tipo não usa: ficam travados e não são exigidos na publicação. */
+export type ProductBlock = 'peso' | 'suprimentos' | 'comercial' | 'estrutura' | 'roteiro'
+
+export const BLOCK_LABEL: Record<ProductBlock, string> = {
+  peso: 'Peso e dimensões', suprimentos: 'Suprimentos', comercial: 'Preço de venda', estrutura: 'Estrutura', roteiro: 'Roteiro de produção',
+}
+
+/**
+ * Em processo: sem peso, suprimentos e preço. Acabado: sem suprimentos. Os que não passam pela produção: sem peso,
+ * preço, estrutura e roteiro. O intermediário (06) mantém estrutura e roteiro: na Roboflex é a peça injetada, feita na casa.
+ */
+export function lockedBlocks(type: ItemType): ProductBlock[] {
+  if (type === '03') return ['peso', 'suprimentos', 'comercial']
+  if (type === '04') return ['suprimentos']
+  if (type === '06') return ['peso', 'comercial']
+  return ['peso', 'comercial', 'estrutura', 'roteiro']
+}
+
+export function isBlockLocked(item: Pick<Item, 'type'>, block: ProductBlock) {
+  return lockedBlocks(item.type).includes(block)
+}
+
+export const BUDGET_CATEGORIES = [
+  'Matéria-prima', 'Peças e componentes', 'Embalagem', 'Material de uso e consumo', 'Ferramentas e dispositivos',
+  'Ativo imobilizado', 'Serviços de terceiros', 'Manutenção', 'Despesas administrativas',
+]
+
+export const ENTRY_LOCATIONS = ['Estoque de almoxarifado', 'Estoque de expedição', 'Estoque de produção']
+
+export const FISCAL_ORIGINS: { code: string; label: string }[] = [
+  { code: '0', label: 'Nacional' },
+  { code: '1', label: 'Estrangeira, importação direta' },
+  { code: '2', label: 'Estrangeira, adquirida no mercado interno' },
+  { code: '3', label: 'Nacional, importação entre 40% e 70%' },
+  { code: '4', label: 'Nacional, processos produtivos básicos' },
+  { code: '5', label: 'Nacional, importação inferior a 40%' },
+  { code: '6', label: 'Estrangeira, importação direta sem similar' },
+  { code: '7', label: 'Estrangeira, mercado interno sem similar' },
+  { code: '8', label: 'Nacional, importação superior a 70%' },
+]
 
 export const LAYER_LABEL: Record<CatalogLayer, string> = {
   nucleo: 'Núcleo', estoque: 'Estoque', unidades: 'Unidades', manufatura: 'Estrutura e roteiro', ferramental: 'Ferramental', comercial: 'Comercial', fiscal: 'Fiscal',
@@ -34,8 +87,6 @@ export const GTIN_REGISTRY: Record<string, string> = {
   [withCheckDigit('789123450004')]: '94032090',
   [withCheckDigit('789123450006')]: '39269090',
 }
-
-export const APPROVAL_LABEL: Record<ApprovalRole, string> = { fiscal: 'Fiscal', pcp: 'PCP', comercial: 'Comercial', tecnica: 'Técnica' }
 
 export const NCM_TABLE: { code: string; name: string; st: boolean; cest: string }[] = [
   { code: '39269090', name: 'Outras obras de plástico', st: true, cest: '28.061.00' },
@@ -71,22 +122,8 @@ export const EDITORS: Record<CatalogLayer, Role[]> = {
   ciclo: ['Admin', 'Gestor', 'Engenharia'],
 }
 
-/** A homologação é por papel, não por pessoa. */
-export const APPROVER: Partial<Record<Role, ApprovalRole[]>> = {
-  Admin: ['fiscal', 'pcp', 'comercial', 'tecnica'],
-  Gestor: ['fiscal', 'pcp', 'comercial', 'tecnica'],
-  Financeiro: ['fiscal'],
-  Engenharia: ['pcp', 'tecnica'],
-  PCP: ['pcp'],
-  Comercial: ['comercial'],
-}
-
 export function canEdit(role: Role, layer: CatalogLayer) {
   return EDITORS[layer].includes(role)
-}
-
-export function canApprove(role: Role, approval: ApprovalRole) {
-  return (APPROVER[role] ?? []).includes(approval)
 }
 
 export function editorsLabel(layer: CatalogLayer) {
@@ -120,49 +157,41 @@ export function isInjected(item: Item) {
   return !!item.moldId
 }
 
-export function isLocked(item: Item) {
-  const life = catalogOf(item).lifecycle
-  return life !== 'Em criação' && life !== 'Em homologação'
-}
-
 export function stockable(item: Item) {
   return catalogOf(item).nature === 'Bem' && !catalogOf(item).deletedAt
 }
 
-/** Ativo de fato: a alteração ou a inativação ainda não decididas não tiram o item de uso. */
+/** Só produto Ativo entra em estrutura, proposta, compra e produção. */
 export function inUse(life: string) {
-  return life === 'Ativo' || life === 'Alteração pendente' || life === 'Inativação pendente'
+  return life === 'Ativo'
 }
 
-/** Guias da lista. O mesmo produto pode ocupar mais de uma. */
-export const PRODUCT_LIFE_TABS = [
-  { id: 'draft', label: 'Em criação' },
-  { id: 'active', label: 'Ativos' },
-  { id: 'review', label: 'Em Revisão' },
-  { id: 'inactive', label: 'Inativo' },
+/** Blocos da entrada de Produtos. O produto Ativo com revisão aberta aparece nos dois primeiros. */
+export const PRODUCT_BLOCKS = [
+  { id: 'revisao', label: 'Em criação ou revisão', description: 'Produtos em cadastro, alteração ou revisão de estrutura' },
+  { id: 'ativo', label: 'Ativos', description: 'Produtos liberados para uso no roteiro' },
+  { id: 'inativo', label: 'Inativos', description: 'Produtos fora de linha ou substituídos' },
 ] as const
 
-export type ProductLifeTab = (typeof PRODUCT_LIFE_TABS)[number]['id']
+export type ProductBlockId = (typeof PRODUCT_BLOCKS)[number]['id']
 
-const VIGENTE: ItemLifecycle[] = ['Ativo', 'Alteração pendente', 'Inativação pendente', 'Bloqueado', 'Obsoleto']
-
-/**
- * Em criação: cadastro ainda não liberado, inclusive em homologação.
- * Ativos: a versão vigente continua valendo.
- * Em Revisão: há outra versão em desenvolvimento, sem tirar a vigente de Ativos.
- * Inativo: só depois da inativação, e não aparece nas outras guias.
- */
-export function productLifeTabs(state: ErpState, item: Item): ProductLifeTab[] {
+export function productBlocks(item: Item): ProductBlockId[] {
   const life = catalogOf(item).lifecycle
-  if (life === 'Inativo') return ['inactive']
-  const tabs: ProductLifeTab[] = []
-  if (life === 'Em criação' || life === 'Em homologação') tabs.push('draft')
-  if (VIGENTE.includes(life)) tabs.push('active')
-  if (tabs.includes('active') && state.productRevisions.some(entry => entry.itemId === item.id && entry.status === 'Rascunho')) tabs.push('review')
-  return tabs
+  const blocks: ProductBlockId[] = []
+  if (life === 'Em criação ou revisão' || item.draft) blocks.push('revisao')
+  if (life === 'Ativo') blocks.push('ativo')
+  if (life === 'Inativo') blocks.push('inativo')
+  return blocks
 }
 
-/** Entra no planejamento de materiais. Obsoleto sai; bloqueado não gera transação nova. */
+/** Rótulo da situação: Em criação (nunca publicado), Em revisão, Ativo ou Inativo. */
+export function situationLabel(item: Item) {
+  const catalog = catalogOf(item)
+  if (catalog.lifecycle === 'Em criação ou revisão') return catalog.publishedVersion ? 'Em revisão' : 'Em criação'
+  return catalog.lifecycle
+}
+
+/** Entra no planejamento de materiais. */
 export function plansMaterial(item: Item) {
   const catalog = catalogOf(item)
   return ['00', '01', '02', '03', '06', '07'].includes(item.type) && inUse(catalog.lifecycle) && catalog.nature === 'Bem' && !catalog.deletedAt
@@ -199,21 +228,6 @@ export function layersOf(item: Item): CatalogLayer[] {
   return layers
 }
 
-export function requiredApprovals(item: Item): ApprovalRole[] {
-  const catalog = catalogOf(item)
-  const list: ApprovalRole[] = []
-  if (catalog.nature === 'Serviço') list.push('fiscal', 'comercial')
-  else if (isTooling(item)) list.push('fiscal', 'pcp')
-  else if (catalog.nature === 'Imobilizado') list.push('fiscal')
-  else {
-    list.push('fiscal')
-    if (needsStructure(item)) list.push('pcp')
-    if (sellable(item)) list.push('comercial')
-  }
-  if (catalog.projectLinks.length) list.push('tecnica')
-  return list
-}
-
 /** Preço da tabela vigente na data, na unidade pedida (padrão: a unidade base). */
 export function currentPrice(item: Item, tableId = DEFAULT_PRICE_TABLE, unit = item.unit, date = today()) {
   return catalogOf(item).prices
@@ -228,34 +242,40 @@ export function gtinNcmConflict(item: Item) {
   return registered && catalog.ncm && registered !== catalog.ncm ? registered : undefined
 }
 
-/** O que cada papel precisa encontrar certo antes de aprovar. */
-export function approvalIssues(item: Item, approval: ApprovalRole): string[] {
+/**
+ * Nenhum produto é publicado com campo obrigatório em branco. Os campos dos blocos travados pelo tipo não são exigidos.
+ * O CEST só é exigido quando o NCM está sujeito a substituição tributária.
+ */
+export function publicationIssues(state: ErpState, item: Item): string[] {
   const catalog = catalogOf(item)
   const issues: string[] = []
-  if (approval === 'fiscal' && (catalog.nature === 'Bem' || catalog.nature === 'Kit virtual')) {
+  const physical = catalog.nature === 'Bem' || catalog.nature === 'Kit virtual'
+  if (item.name.trim().length < 3) issues.push('Descrição')
+  if (!state.itemClasses.some(entry => entry.id === catalog.classId)) issues.push('Classe (família)')
+  if (!item.companyId) issues.push('Empresa')
+  if (!item.unit.trim()) issues.push('Unidade')
+  if (catalog.nature === 'Bem' && !isBlockLocked(item, 'peso')) {
+    if (!(catalog.weightKg > 0)) issues.push('Peso líquido')
+    if (!(catalog.grossWeightKg > 0)) issues.push('Peso bruto')
+    if (!(catalog.heightCm > 0)) issues.push('Altura')
+    if (!(catalog.widthCm > 0)) issues.push('Largura')
+    if (!(catalog.lengthCm > 0)) issues.push('Profundidade')
+  }
+  if (physical) {
     const ncm = ncmInfo(catalog.ncm)
-    if (!ncm) issues.push('NCM ausente ou fora da tabela oficial')
-    else if (ncm.st && !catalog.cest.trim()) issues.push('CEST obrigatório: o NCM está sujeito a substituição tributária')
-    if (!catalog.origin) issues.push('Origem da mercadoria não informada')
-    const conflict = gtinNcmConflict(item)
-    if (conflict) issues.push(`GTIN registrado no CCG com NCM ${conflict}, diferente do NCM do item`)
+    if (!ncm) issues.push('NCM')
+    else if (ncm.st && !catalog.cest.trim()) issues.push('CEST (o NCM tem substituição tributária)')
+    if (!catalog.origin) issues.push('Origem')
   }
-  if (approval === 'fiscal' && !catalog.cClassTrib.trim()) issues.push('cClassTrib não informado')
-  if (approval === 'pcp' && needsStructure(item)) {
-    if (!item.bom?.length) issues.push('Sem estrutura liberada')
-    if (hasRouting(item) && item.type === '04' && !item.routing?.length) issues.push('Sem roteiro de produção')
+  if (!isBlockLocked(item, 'suprimentos') && !catalog.budgetCategory) issues.push('Categoria de orçamento')
+  if (!isBlockLocked(item, 'comercial') && sellable(item) && !currentPrice(item)) issues.push('Preço de venda')
+  if (needsStructure(item) && !isBlockLocked(item, 'estrutura')) {
+    const draft = state.productRevisions.find(entry => entry.itemId === item.id && entry.status === 'Rascunho')
+    if (!(draft?.lines ?? item.bom ?? []).length) issues.push('Estrutura')
   }
-  if (approval === 'pcp' && isTooling(item)) issues.push(...toolingIssues(catalog.tooling))
-  if (approval === 'comercial') {
-    if (!catalog.commercialName.trim()) issues.push('Descrição comercial vazia')
-    if (needsGtin(item) && !catalog.gtin) issues.push('EAN/GTIN principal não informado')
-    if (sellable(item) && !currentPrice(item)) issues.push('Sem preço vigente na tabela padrão')
-  }
-  if (approval === 'tecnica') {
-    if (!catalog.projectLinks.length) issues.push('Item sem projeto vinculado')
-    else if (catalog.projectLinks.some(link => !link.milestoneId)) issues.push('Vínculo de projeto sem atividade da EAP')
-  }
-  return issues
+  if (isTooling(item)) issues.push(...toolingIssues(catalog.tooling))
+  issues.push(...missingAttributes(state, item).map(def => `Atributo da família: ${def.label}`))
+  return [...new Set(issues)]
 }
 
 /** O ferramental só entra em roteiro com os dados que definem o tempo por peça e onde ele roda. */
@@ -272,18 +292,6 @@ export function toolingIssues(tooling: ItemCatalog['tooling']): string[] {
   return issues
 }
 
-export function activationIssues(state: ErpState, item: Item): string[] {
-  const catalog = catalogOf(item)
-  const issues: string[] = []
-  for (const role of requiredApprovals(item)) {
-    if (!catalog.approvals[role]) issues.push(`Falta a aprovação ${APPROVAL_LABEL[role].toLowerCase()}`)
-    issues.push(...approvalIssues(item, role))
-  }
-  issues.push(...missingAttributes(state, item).map(def => `Atributo obrigatório sem valor: ${def.label}`))
-  if (catalog.keyChanges.some(change => change.status === 'Pendente')) issues.push('Há exceção de campo-chave pendente')
-  return [...new Set(issues)]
-}
-
 /** Pendências visíveis na lista e nas filas, inclusive de itens já ativos. */
 export function itemFlags(state: ErpState, item: Item): string[] {
   const catalog = catalogOf(item)
@@ -298,10 +306,9 @@ export function itemFlags(state: ErpState, item: Item): string[] {
   if (hasRouting(item) && item.type === '04' && !item.routing?.length) flags.push('Sem roteiro')
   if (needsGtin(item) && !catalog.gtin) flags.push('Sem EAN')
   if (gtinNcmConflict(item)) flags.push('GTIN × NCM divergente')
-  if (sellable(item) && catalog.lifecycle === 'Ativo' && !currentPrice(item)) flags.push('Sem preço')
-  if (catalog.keyChanges.some(change => change.status === 'Pendente')) flags.push('Exceção pendente')
-  if (state.productRevisions.some(entry => entry.itemId === item.id && entry.status === 'Rascunho')) flags.push('Versão em rascunho')
-  if (catalog.lifecycle === 'Obsoleto' && item.stock > 0) flags.push('Obsoleto com saldo')
+  if (sellable(item) && !isBlockLocked(item, 'comercial') && catalog.lifecycle === 'Ativo' && !currentPrice(item)) flags.push('Sem preço')
+  if (item.draft) flags.push('Revisão aberta')
+  if (catalog.lifecycle === 'Inativo' && item.stock > 0) flags.push('Inativo com saldo')
   if (missingAttributes(state, item).length) flags.push('Atributos pendentes')
   if (catalog.fiscalSync?.status === 'Conflito') flags.push('Fiscal em conflito com o Omie')
   if (isTooling(item) && toolingIssues(catalog.tooling).length) flags.push('Ferramental incompleto')
@@ -334,23 +341,38 @@ export interface AttributeInput {
   variantAxis: boolean
 }
 
+export const ATTRIBUTE_KINDS: AttributeKind[] = ['Texto', 'Número', 'Lista', 'Booleano']
+/** Nome do tipo na tela da Estruturação. */
+export const ATTRIBUTE_KIND_LABEL: Record<AttributeKind, string> = { Texto: 'Texto', Número: 'Número', Lista: 'Seleção', Booleano: 'Booleano' }
+export const BOOLEAN_VALUES = ['Sim', 'Não']
+
+/** Definição limpa: seleção exige ao menos uma opção; só seleção vira eixo de grade. */
+function attributeDef(input: AttributeInput): AttributeDef {
+  const label = input.label.trim()
+  if (label.length < 2) throw new DomainError('Dê um nome ao atributo')
+  if (!ATTRIBUTE_KINDS.includes(input.kind)) throw new DomainError('Escolha o tipo do atributo')
+  const options = [...new Set(input.options.map(entry => entry.trim()).filter(Boolean))]
+  if (input.kind === 'Lista' && options.length < 1) throw new DomainError('Atributo de seleção precisa de ao menos uma opção')
+  if (input.variantAxis && input.kind !== 'Lista') throw new DomainError('Só atributo de seleção vira eixo de grade')
+  /** A chave é o próprio rótulo: é ela que a grade usa como nome do eixo. */
+  const key = input.key ?? label
+  return {
+    key, label, kind: input.kind, options: input.kind === 'Lista' ? options : undefined,
+    unit: input.kind === 'Booleano' ? undefined : input.unit.trim() || undefined, required: input.required, variantAxis: input.variantAxis || undefined,
+  }
+}
+
 export function saveClassAttribute(state: ErpState, classId: string, input: AttributeInput, actor: string, role: Role) {
   if (!canEdit(role, 'nucleo')) throw new DomainError('Somente Engenharia e Gestor mantêm os atributos da classificação')
   const node = state.itemClasses.find(entry => entry.id === classId)
   if (!node) throw new DomainError('Nó não encontrado')
-  const label = input.label.trim()
-  if (label.length < 2) throw new DomainError('Dê um nome ao atributo')
-  const options = [...new Set(input.options.map(entry => entry.trim()).filter(Boolean))]
-  if (input.kind === 'Lista' && options.length < 2) throw new DomainError('Atributo de lista precisa de ao menos duas opções')
-  if (input.variantAxis && input.kind !== 'Lista') throw new DomainError('Só atributo de lista vira eixo de grade')
-  /** A chave é o próprio rótulo: é ela que a grade usa como nome do eixo. */
-  const key = input.key ?? label
+  const def = attributeDef(input)
+  const { key, label } = def
   node.attributes ??= []
   const existing = node.attributes.find(entry => entry.key === key)
   if (!input.key && classAttributes(state, classId).some(entry => entry.key === key || entry.label.toLowerCase() === label.toLowerCase())) {
     throw new DomainError('Já existe um atributo com esse nome nesta classe ou acima dela')
   }
-  const def: AttributeDef = { key, label, kind: input.kind, options: input.kind === 'Lista' ? options : undefined, unit: input.unit.trim() || undefined, required: input.required, variantAxis: input.variantAxis || undefined }
   if (existing) Object.assign(existing, def)
   else node.attributes.push(def)
   log(state, 'Produtos', actor, `${classLabel(state, classId)}: atributo ${label} ${existing ? 'alterado' : 'criado'}${input.required ? ' (obrigatório)' : ''}`)
@@ -362,15 +384,79 @@ export function removeClassAttribute(state: ErpState, classId: string, key: stri
   const node = state.itemClasses.find(entry => entry.id === classId)
   const def = node?.attributes?.find(entry => entry.key === key)
   if (!node || !def) throw new DomainError('Atributo não encontrado neste nó. Atributo herdado se remove no nó de origem')
-  const users = state.items.filter(item => !item.catalog?.deletedAt && item.catalog?.attributes[key]?.trim() && classDescendants(state, classId).includes(item.catalog.classId))
+  const users = attributeValueUsers(state, classId, key)
   if (users.length) throw new DomainError(`${users.length} item(ns) já têm valor neste atributo. Limpe os valores antes de remover`)
   node.attributes = node.attributes!.filter(entry => entry.key !== key)
   log(state, 'Produtos', actor, `${classLabel(state, classId)}: atributo ${def.label} removido`)
 }
 
+export interface CatalogAttribute extends AttributeDef {
+  /** Classes onde o atributo está definido. As de baixo herdam. */
+  classIds: string[]
+}
+
+/** Todos os atributos da classificação, um por chave, com as classes onde estão definidos. */
+export function attributeCatalog(state: ErpState): CatalogAttribute[] {
+  const byKey = new Map<string, CatalogAttribute>()
+  for (const node of state.itemClasses) {
+    for (const def of node.attributes ?? []) {
+      const entry = byKey.get(def.key)
+      if (entry) entry.classIds.push(node.id)
+      else byKey.set(def.key, { ...def, options: def.options ? [...def.options] : undefined, classIds: [node.id] })
+    }
+  }
+  return [...byKey.values()].sort((a, b) => a.label.localeCompare(b.label))
+}
+
+function attributeValueUsers(state: ErpState, classId: string, key: string) {
+  return state.items.filter(item => !item.catalog?.deletedAt && item.catalog?.attributes[key]?.trim() && classDescendants(state, classId).includes(item.catalog.classId))
+}
+
+/**
+ * Atributo pela visão da Estruturação: a mesma definição gravada em cada classe marcada.
+ * Classe desmarcada perde o atributo, o que é recusado se algum item dela já tem valor.
+ */
+export function saveAttributeDefinition(state: ErpState, input: AttributeInput & { classIds: string[] }, actor: string, role: Role) {
+  if (!canEdit(role, 'nucleo')) throw new DomainError('Somente Engenharia e Gestor mantêm os atributos da classificação')
+  const def = attributeDef(input)
+  const classIds = [...new Set(input.classIds)]
+  if (!classIds.length) throw new DomainError('Marque ao menos uma classe: o atributo vale para os produtos dela')
+  for (const id of classIds) if (!state.itemClasses.some(entry => entry.id === id)) throw new DomainError('Classe não encontrada')
+  if (!input.key && attributeCatalog(state).some(entry => entry.key === def.key || entry.label.toLowerCase() === def.label.toLowerCase())) {
+    throw new DomainError('Já existe um atributo com esse nome')
+  }
+  const holders = state.itemClasses.filter(node => node.attributes?.some(entry => entry.key === def.key))
+  for (const node of holders.filter(entry => !classIds.includes(entry.id))) {
+    const users = attributeValueUsers(state, node.id, def.key)
+    if (users.length) throw new DomainError(`${classLabel(state, node.id)}: ${users.length} item(ns) já têm valor em ${def.label}. Limpe os valores antes de desvincular`)
+  }
+  for (const node of holders.filter(entry => !classIds.includes(entry.id))) node.attributes = node.attributes!.filter(entry => entry.key !== def.key)
+  for (const id of classIds) {
+    const node = state.itemClasses.find(entry => entry.id === id)!
+    node.attributes ??= []
+    const existing = node.attributes.find(entry => entry.key === def.key)
+    if (existing) Object.assign(existing, { ...def, options: def.options ? [...def.options] : undefined })
+    else node.attributes.push({ ...def, options: def.options ? [...def.options] : undefined })
+  }
+  log(state, 'Produtos', actor, `Atributo ${def.label} ${input.key ? 'alterado' : 'criado'} em ${classIds.length} classe(s)`)
+  return def
+}
+
+/** Remove o atributo de todas as classes. Recusado se algum item já tem valor nele. */
+export function removeAttributeDefinition(state: ErpState, key: string, actor: string, role: Role) {
+  if (!canEdit(role, 'nucleo')) throw new DomainError('Somente Engenharia e Gestor mantêm os atributos da classificação')
+  const holders = state.itemClasses.filter(node => node.attributes?.some(entry => entry.key === key))
+  if (!holders.length) throw new DomainError('Atributo não encontrado')
+  const label = holders[0].attributes!.find(entry => entry.key === key)!.label
+  const users = holders.flatMap(node => attributeValueUsers(state, node.id, key))
+  if (users.length) throw new DomainError(`${new Set(users.map(item => item.id)).size} item(ns) já têm valor em ${label}. Limpe os valores antes de remover`)
+  for (const node of holders) node.attributes = node.attributes!.filter(entry => entry.key !== key)
+  log(state, 'Produtos', actor, `Atributo ${label} removido da classificação`)
+}
+
 /** Grava os valores do item contra as definições herdadas da classe. Chave fora da classe é recusada. */
 export function setItemAttributes(state: ErpState, itemId: string, values: Record<string, string>, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
+  const item = editTarget(state, itemId)
   const catalog = editable(item, role, 'nucleo')
   const defs = classAttributes(state, catalog.classId)
   const changes: Change[] = []
@@ -381,12 +467,13 @@ export function setItemAttributes(state: ErpState, itemId: string, values: Recor
     const value = raw.trim()
     if (value && def.kind === 'Número' && !Number.isFinite(Number(value.replace(',', '.')))) throw new DomainError(`${def.label} aceita apenas número`)
     if (value && def.kind === 'Lista' && !def.options?.includes(value)) throw new DomainError(`${def.label}: escolha uma das opções da lista`)
+    if (value && def.kind === 'Booleano' && !BOOLEAN_VALUES.includes(value)) throw new DomainError(`${def.label}: responda Sim ou Não`)
     if (catalog.modelId && def.variantAxis && (catalog.attributes[key] ?? '') !== value) throw new DomainError(`${def.label} é eixo da grade: a variante tem valor fixo`)
     track(changes, `Atributo · ${def.label}`, catalog.attributes[key] ?? '', value)
     if (value) next[key] = value
     else delete next[key]
   }
-  if (!changes.length) throw new DomainError('Nada mudou')
+  if (!changes.length) throw new DomainError('Nada mudou: altere algum campo antes de salvar')
   catalog.attributes = next
   commit(catalog, actor, changes)
 }
@@ -456,6 +543,17 @@ export function renameClass(state: ErpState, classId: string, name: string, acto
   log(state, 'Produtos', actor, `Classificação renomeada: ${before} → ${classLabel(state, classId)}`)
 }
 
+/** Descrição da classe, que aparece no cartão da Estruturação › Campos. */
+export function describeClass(state: ErpState, classId: string, description: string, actor: string, role: Role) {
+  if (!canEdit(role, 'nucleo')) throw new DomainError('Somente Engenharia e Gestor mantêm a classificação')
+  const node = state.itemClasses.find(entry => entry.id === classId)
+  if (!node) throw new DomainError('Nó não encontrado')
+  const clean = description.trim()
+  if ((node.description ?? '') === clean) throw new DomainError('Nada mudou: altere algum campo antes de salvar')
+  node.description = clean || undefined
+  log(state, 'Produtos', actor, `Classificação ${classLabel(state, classId)}: descrição ${clean ? 'alterada' : 'removida'}`)
+}
+
 export function removeClass(state: ErpState, classId: string, actor: string, role: Role) {
   if (!canEdit(role, 'nucleo')) throw new DomainError('Somente Engenharia e Gestor mantêm a classificação')
   if (state.itemClasses.some(entry => entry.parentId === classId)) throw new DomainError('O nó tem filhos. Remova ou mova os filhos antes')
@@ -497,7 +595,7 @@ const usesCode = (catalog: ItemCatalog | undefined, code: string) =>
 export function assertGtin(state: ErpState, item: Item, code: string, label: string) {
   if (!code) return
   if (!validGtin(code)) throw new DomainError(`${label} inválido: confira os dígitos e o dígito verificador`)
-  const owner = state.items.find(entry => entry.id !== item.id && !entry.catalog?.deletedAt && usesCode(entry.catalog, code))
+  const owner = state.items.find(entry => entry.id !== item.id && !entry.catalog?.deletedAt && (usesCode(entry.catalog, code) || usesCode(entry.draft?.catalog, code)))
   if (owner) throw new DomainError(`${label} já usado por ${owner.code}. O EAN é único no cadastro`)
 }
 
@@ -508,12 +606,24 @@ export interface NewItemInput {
   type: ItemType
   unit: string
   classId: string
+  companyId: string
 }
 
+function assertCompany(state: ErpState, companyId: string) {
+  if (!activeCompanies(state).some(entry => entry.id === companyId)) throw new DomainError('Escolha a empresa do produto: é ela que decide para qual Omie ele vai')
+}
+
+export function companyLabel(state: ErpState, companyId: string | undefined) {
+  if (!companyId) return '—'
+  return state.companies.find(entry => entry.id === companyId)?.tradeName ?? companyId
+}
+
+/** O código é sequencial (RF-10001…) e nunca reaproveitado. O produto nasce Em criação e não entra em transação. */
 export function createItem(state: ErpState, input: NewItemInput, actor: string, role: Role = 'Gestor') {
   if (!canEdit(role, 'nucleo')) throw new DomainError('Somente Engenharia e Gestor criam itens')
   const name = input.name.trim()
   if (name.length < 3) throw new DomainError('Informe a descrição do item')
+  assertCompany(state, input.companyId)
   if (!state.itemClasses.some(entry => entry.id === input.classId)) throw new DomainError('Classifique o item na árvore')
   if (!input.unit.trim()) throw new DomainError('Informe a unidade base')
   const serial = state.items.reduce((max, item) => Math.max(max, Number(item.code.match(/^RF-(\d{5})$/)?.[1] ?? 10000)), 10000) + 1
@@ -521,13 +631,14 @@ export function createItem(state: ErpState, input: NewItemInput, actor: string, 
   const nature = natureOf(input.type)
   const at = now()
   const item: Item = {
-    id: `it-${code.toLowerCase()}`, code, name, type: input.type, unit: input.unit.trim(),
+    id: `it-${code.toLowerCase()}`, code, name, type: input.type, unit: input.unit.trim(), companyId: input.companyId,
     stock: 0, minimum: 0, location: nature === 'Bem' ? 'A definir' : '—', cost: 0,
     catalog: {
       ...blankCatalog(nature),
-      classId: input.classId, lifecycle: 'Em criação',
+      ...typedBudget(input.type),
+      classId: input.classId, lifecycle: 'Em criação ou revisão',
       createdAt: at, createdBy: actor, updatedAt: at, updatedBy: actor, version: 1,
-      audit: [{ at, actor, version: 1, text: 'Item criado em criação. Não entra em pedido, compra ou produção até ser ativado.' }],
+      audit: [{ at, actor, version: 1, text: 'Produto criado. Não entra em pedido, compra ou produção até ser publicado.' }],
     },
   }
   state.items.unshift(item)
@@ -540,34 +651,67 @@ export interface CorePatch {
   type: ItemType
   unit: string
   classId: string
+  companyId?: string
 }
 
+/** Na criação e na revisão todos os campos do núcleo mudam; a publicação registra o antes e depois. */
 export function updateCore(state: ErpState, itemId: string, patch: CorePatch, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
+  const item = editTarget(state, itemId)
   const catalog = editable(item, role, 'nucleo')
-  if (isLocked(item)) {
-    if (patch.type !== item.type) throw new DomainError('O tipo não muda depois da ativação: ele define as camadas do item')
-    if (patch.unit.trim() !== item.unit) throw new DomainError('Depois da ativação, a unidade base muda só por solicitação com origem externa')
-    if (patch.name.trim() !== item.name || patch.classId !== catalog.classId) throw new DomainError('Depois da ativação, descrição e classificação mudam por solicitação com origem externa')
-  }
   if (!patch.name.trim()) throw new DomainError('A descrição não pode ficar vazia')
   if (!state.itemClasses.some(entry => entry.id === patch.classId)) throw new DomainError('Escolha um nó da classificação')
+  if (patch.type !== item.type && catalog.publishedVersion > 0) throw new DomainError('O tipo não muda depois da primeira publicação: ele define os blocos do cadastro e o tipo no Omie')
+  const companyId = patch.companyId || item.companyId
+  if (companyId && companyId !== item.companyId) assertCompany(state, companyId)
   const changes: Change[] = []
   track(changes, 'Descrição', item.name, patch.name.trim())
   track(changes, 'Tipo', ITEM_TYPE_LABEL[item.type], ITEM_TYPE_LABEL[patch.type])
   track(changes, 'Unidade base', item.unit, patch.unit.trim())
   track(changes, 'Classificação', classLabel(state, catalog.classId), classLabel(state, patch.classId))
-  if (!changes.length) throw new DomainError('Nada mudou')
-  if (patch.type !== item.type) {
-    catalog.nature = natureOf(patch.type)
-    catalog.approvals = {}
-  }
+  track(changes, 'Empresa', companyLabel(state, item.companyId), companyLabel(state, companyId))
+  if (!changes.length) throw new DomainError('Nada mudou: altere algum campo antes de salvar')
+  if (patch.type !== item.type) catalog.nature = natureOf(patch.type)
   item.name = patch.name.trim()
   item.type = patch.type
   item.unit = patch.unit.trim()
+  item.companyId = companyId
   catalog.classId = patch.classId
   commit(catalog, actor, changes)
   log(state, 'Produtos', actor, `${item.code}: núcleo atualizado`, undefined, item.id)
+}
+
+export interface SuppliesPatch {
+  budgetCategory: string
+  patrimonial: boolean
+}
+
+/** Bloco Suprimentos: categoria de orçamento e patrimônio. Travado no produto em processo e no acabado. */
+export function updateSupplies(state: ErpState, itemId: string, patch: SuppliesPatch, actor: string, role: Role = 'Gestor') {
+  const item = editTarget(state, itemId)
+  const catalog = editable(item, role, 'estoque')
+  if (isBlockLocked(item, 'suprimentos')) throw new DomainError(`Suprimentos não se aplica a ${ITEM_TYPE_LABEL[item.type].toLowerCase()}`)
+  if (patch.budgetCategory && !BUDGET_CATEGORIES.includes(patch.budgetCategory)) throw new DomainError('Escolha uma categoria de orçamento da lista')
+  const changes: Change[] = []
+  track(changes, 'Categoria de orçamento', catalog.budgetCategory, patch.budgetCategory)
+  track(changes, 'Produto patrimoniado', yes(catalog.patrimonial), yes(patch.patrimonial))
+  if (!changes.length) throw new DomainError('Nada mudou: altere algum campo antes de salvar')
+  catalog.budgetCategory = patch.budgetCategory
+  catalog.patrimonial = patch.patrimonial
+  commit(catalog, actor, changes)
+}
+
+/** Entrada no roteiro: local de estoque de entrada e seriável. */
+export function updateRoutingEntry(state: ErpState, itemId: string, patch: { entryLocation: string; serial: boolean }, actor: string, role: Role = 'Gestor') {
+  const item = editTarget(state, itemId)
+  const catalog = editable(item, role, 'manufatura')
+  if (patch.entryLocation && !ENTRY_LOCATIONS.includes(patch.entryLocation)) throw new DomainError('Escolha o local de entrada da lista')
+  const changes: Change[] = []
+  track(changes, 'Local de estoque de entrada', catalog.entryLocation, patch.entryLocation)
+  track(changes, 'Seriável', yes(catalog.serial), yes(patch.serial))
+  if (!changes.length) throw new DomainError('Nada mudou: altere algum campo antes de salvar')
+  catalog.entryLocation = patch.entryLocation
+  catalog.serial = patch.serial
+  commit(catalog, actor, changes)
 }
 
 export interface CommercialPatch {
@@ -578,7 +722,7 @@ export interface CommercialPatch {
 }
 
 export function updateCommercial(state: ErpState, itemId: string, patch: CommercialPatch, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
+  const item = editTarget(state, itemId)
   const catalog = editable(item, role, 'comercial')
   const categories = [...new Set(patch.categories.map(entry => entry.trim()).filter(Boolean))]
   const changes: Change[] = []
@@ -586,22 +730,22 @@ export function updateCommercial(state: ErpState, itemId: string, patch: Commerc
   track(changes, 'Marca', catalog.brand, patch.brand.trim())
   track(changes, 'Linha comercial', catalog.productLine, patch.productLine.trim())
   track(changes, 'Categorias', catalog.categories.join(', '), categories.join(', '))
-  if (!changes.length) throw new DomainError('Nada mudou')
+  if (!changes.length) throw new DomainError('Nada mudou: altere algum campo antes de salvar')
   catalog.commercialName = patch.commercialName.trim()
   catalog.brand = patch.brand.trim()
   catalog.productLine = patch.productLine.trim()
   catalog.categories = categories
-  if (catalog.lifecycle === 'Em homologação') delete catalog.approvals.comercial
   commit(catalog, actor, changes)
 }
 
+/** O fiscal muda na criação e na revisão; a publicação marca o envio ao Omie da empresa do produto. */
 export function updateFiscal(state: ErpState, itemId: string, patch: { ncm: string; cest: string; origin: string; gtinTax: string; exTipi: string }, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
+  const item = editTarget(state, itemId)
   const catalog = editable(item, role, 'fiscal')
   const ncm = patch.ncm.replace(/\D/g, '')
   if (ncm && !ncmInfo(ncm)) throw new DomainError('NCM não encontrado na tabela oficial')
-  if (isLocked(item) && ncm !== catalog.ncm) throw new DomainError('Depois da ativação, o NCM muda só por solicitação de exceção')
   if (ncm && ncmInfo(ncm)!.st && !patch.cest.trim()) throw new DomainError('CEST obrigatório para NCM sujeito a substituição tributária')
+  if (!FISCAL_ORIGINS.some(entry => entry.code === patch.origin)) throw new DomainError('Escolha a origem da mercadoria na lista')
   const gtinTax = patch.gtinTax.replace(/\D/g, '')
   if (gtinTax && !catalog.barcodes.some(entry => entry.code === gtinTax)) assertGtin(state, item, gtinTax, 'GTIN tributável')
   const exTipi = patch.exTipi.replace(/\D/g, '')
@@ -612,17 +756,12 @@ export function updateFiscal(state: ErpState, itemId: string, patch: { ncm: stri
   track(changes, 'CEST', catalog.cest, patch.cest.trim())
   track(changes, 'Origem', catalog.origin, patch.origin)
   track(changes, 'GTIN tributável', catalog.gtinTax, gtinTax)
-  if (!changes.length) throw new DomainError('Nada mudou')
+  if (!changes.length) throw new DomainError('Nada mudou: altere algum campo antes de salvar')
   catalog.ncm = ncm
   catalog.exTipi = exTipi
   catalog.cest = patch.cest.trim()
   catalog.origin = patch.origin
   catalog.gtinTax = gtinTax
-  if (catalog.lifecycle === 'Em homologação') delete catalog.approvals.fiscal
-  const fiscalTouched = changes.some(change => change.field !== 'GTIN tributável')
-  if (fiscalTouched && catalog.lifecycle !== 'Em criação') {
-    catalog.fiscalSync = { ...catalog.fiscalSync, status: catalog.fiscalSync?.status === 'Conflito' ? 'Conflito' : 'Enviar ao Omie', at: now(), by: actor }
-  }
   commit(catalog, actor, changes)
 }
 
@@ -631,6 +770,7 @@ export interface StockPatch {
   minimum: number
   leadTimeDays: number
   weightKg: number
+  grossWeightKg: number
   lengthCm: number
   widthCm: number
   heightCm: number
@@ -643,38 +783,44 @@ export interface StockPatch {
 }
 
 export function updateStockLayer(state: ErpState, itemId: string, patch: StockPatch, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
+  const live = findItem(state, itemId)
+  const item = editTarget(state, itemId)
   if (!layersOf(item).includes('estoque')) throw new DomainError('Este tipo de item não tem camada de estoque')
   const catalog = editable(item, role, 'estoque')
-  const numbers = [patch.minimum, patch.leadTimeDays, patch.weightKg, patch.lengthCm, patch.widthCm, patch.heightCm, patch.minLot, patch.lotMultiple]
+  const numbers = [patch.minimum, patch.leadTimeDays, patch.weightKg, patch.grossWeightKg, patch.lengthCm, patch.widthCm, patch.heightCm, patch.minLot, patch.lotMultiple]
   if (numbers.some(value => !(value >= 0))) throw new DomainError('Valores não podem ser negativos')
   if (patch.minLot > 0 && patch.lotMultiple > 0 && patch.minLot < patch.lotMultiple) throw new DomainError('O lote mínimo não pode ser menor que o múltiplo de compra')
+  const weighed = [patch.weightKg !== catalog.weightKg, patch.grossWeightKg !== catalog.grossWeightKg, patch.lengthCm !== catalog.lengthCm, patch.widthCm !== catalog.widthCm, patch.heightCm !== catalog.heightCm]
+  if (isBlockLocked(item, 'peso') && weighed.some(Boolean)) throw new DomainError(`Peso e dimensões não se aplicam a ${ITEM_TYPE_LABEL[item.type].toLowerCase()}`)
+  if (patch.grossWeightKg > 0 && patch.weightKg > patch.grossWeightKg) throw new DomainError('O peso bruto não pode ser menor que o peso líquido')
   const controlled = patch.lot || patch.expiry
-  if (!controlled && item.lots?.some(lot => lot.quantity > 0)) throw new DomainError('Há lotes com saldo. Consuma ou ajuste antes de desligar o controle de lote')
+  if (!controlled && live.lots?.some(lot => lot.quantity > 0)) throw new DomainError('Há lotes com saldo. Consuma ou ajuste antes de desligar o controle de lote')
   const changes: Change[] = []
   track(changes, 'Endereço', item.location, patch.location.trim())
   track(changes, 'Estoque mínimo', String(item.minimum), String(patch.minimum))
   track(changes, 'Lead time', String(item.leadTimeDays ?? 0), String(patch.leadTimeDays))
-  track(changes, 'Peso', String(catalog.weightKg), String(patch.weightKg))
-  track(changes, 'Dimensões (C × L × A)', `${catalog.lengthCm} × ${catalog.widthCm} × ${catalog.heightCm} cm`, `${patch.lengthCm} × ${patch.widthCm} × ${patch.heightCm} cm`)
+  track(changes, 'Peso líquido', String(catalog.weightKg), String(patch.weightKg))
+  track(changes, 'Peso bruto', String(catalog.grossWeightKg), String(patch.grossWeightKg))
+  track(changes, 'Dimensões (A × L × P)', `${catalog.heightCm} × ${catalog.widthCm} × ${catalog.lengthCm} cm`, `${patch.heightCm} × ${patch.widthCm} × ${patch.lengthCm} cm`)
   track(changes, 'Lote mínimo', String(catalog.minLot), String(patch.minLot))
   track(changes, 'Múltiplo de compra', String(catalog.lotMultiple), String(patch.lotMultiple))
   track(changes, 'Controla lote', yes(catalog.lot), yes(patch.lot))
   track(changes, 'Controla validade', yes(catalog.expiry), yes(patch.expiry))
   track(changes, 'Controla serial', yes(catalog.serial), yes(patch.serial))
   track(changes, 'Permite negativo', yes(catalog.allowNegative), yes(patch.allowNegative))
-  if (!changes.length) throw new DomainError('Nada mudou')
+  if (!changes.length) throw new DomainError('Nada mudou: altere algum campo antes de salvar')
   item.location = patch.location.trim() || item.location
   item.minimum = patch.minimum
   item.leadTimeDays = patch.leadTimeDays
   catalog.weightKg = patch.weightKg
+  catalog.grossWeightKg = patch.grossWeightKg
   catalog.lengthCm = patch.lengthCm
   catalog.widthCm = patch.widthCm
   catalog.heightCm = patch.heightCm
   catalog.minLot = patch.minLot
   catalog.lotMultiple = patch.lotMultiple
-  if (controlled && !item.lots?.length && item.stock > 0) {
-    item.lots = [{ code: 'L-SALDO', quantity: item.stock, receivedAt: now(), expiry: patch.expiry ? addDays(today(), 90) : undefined }]
+  if (controlled && !live.lots?.length && live.stock > 0) {
+    live.lots = [{ code: 'L-SALDO', quantity: live.stock, receivedAt: now(), expiry: patch.expiry ? addDays(today(), 90) : undefined }]
   }
   catalog.lot = patch.lot
   catalog.expiry = patch.expiry
@@ -684,7 +830,7 @@ export function updateStockLayer(state: ErpState, itemId: string, patch: StockPa
 }
 
 export function updateBranch(state: ErpState, itemId: string, branch: string, patch: Omit<BranchStock, 'branch'>, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
+  const item = editTarget(state, itemId)
   const catalog = editable(item, role, 'estoque')
   if (!BRANCHES.includes(branch)) throw new DomainError('Filial desconhecida')
   const current = catalog.branches.find(entry => entry.branch === branch) ?? { branch, enabled: false, location: '', minimum: 0 }
@@ -693,7 +839,7 @@ export function updateBranch(state: ErpState, itemId: string, branch: string, pa
   track(changes, `${branch} · habilitado`, yes(current.enabled), yes(patch.enabled))
   track(changes, `${branch} · endereço`, current.location, patch.location.trim())
   track(changes, `${branch} · mínimo`, String(current.minimum), String(patch.minimum))
-  if (!changes.length) throw new DomainError('Nada mudou')
+  if (!changes.length) throw new DomainError('Nada mudou: altere algum campo antes de salvar')
   catalog.branches = [...catalog.branches.filter(entry => entry.branch !== branch), { branch, ...patch, location: patch.location.trim() }]
   commit(catalog, actor, changes)
 }
@@ -701,7 +847,7 @@ export function updateBranch(state: ErpState, itemId: string, branch: string, pa
 /* ---------- Unidades ---------- */
 
 export function addConversion(state: ErpState, itemId: string, conversion: UnitConversion, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
+  const item = editTarget(state, itemId)
   if (!layersOf(item).includes('unidades')) throw new DomainError('Este tipo de item não tem conversão de unidades')
   const catalog = editable(item, role, 'unidades')
   const problem = conversionIssue(item, conversion, catalog.conversions)
@@ -711,7 +857,7 @@ export function addConversion(state: ErpState, itemId: string, conversion: UnitC
 }
 
 export function removeConversion(state: ErpState, itemId: string, index: number, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
+  const item = editTarget(state, itemId)
   const catalog = editable(item, role, 'unidades')
   const [removed] = catalog.conversions.splice(index, 1)
   if (!removed) throw new DomainError('Conversão não encontrada')
@@ -727,137 +873,6 @@ export function convertQuantity(item: Item, quantity: number, from: string, to: 
   const conversion = catalog.conversions.find(entry => entry.unit === alternative && (!context || entry.context === context))
   if (!conversion) throw new DomainError(`Sem fator de ${alternative} para ${item.unit}${context ? ` no contexto ${context}` : ''}`)
   return from === item.unit ? quantity / conversion.factor : quantity * conversion.factor
-}
-
-/* ---------- Exceção de campo-chave ---------- */
-
-const CHANGE_LABEL: Record<KeyChangeRequest['field'], string> = { ncm: 'NCM', unit: 'Unidade base', name: 'Descrição', class: 'Classificação' }
-
-export function requestKeyChange(state: ErpState, itemId: string, field: KeyChangeRequest['field'], to: string, reason: string, actor: string, role: Role = 'Gestor', origin?: { module: string; id: string }) {
-  const item = findItem(state, itemId)
-  const catalog = ensure(item)
-  if (catalog.lifecycle === 'Inativo') throw new DomainError('Item inativo: novas solicitações não são aceitas')
-  if (catalog.lifecycle === 'Inativação pendente') throw new DomainError('A inativação está pendente. Novas alterações não são aceitas')
-  editable(item, role, field === 'ncm' ? 'fiscal' : 'nucleo')
-  if (!isLocked(item)) throw new DomainError('Item ainda não ativado: edite o campo direto')
-  if (!origin?.module.trim() || !origin.id.trim()) throw new DomainError('A alteração precisa de uma origem externa: OS, OP, PAP, oportunidade ou outro documento')
-  const value = field === 'ncm' ? to.replace(/\D/g, '') : to.trim()
-  const from = field === 'ncm' ? catalog.ncm : field === 'unit' ? item.unit : field === 'name' ? item.name : catalog.classId
-  if (!value) throw new DomainError('Informe o novo valor')
-  if (value === from) throw new DomainError('O valor proposto é igual ao atual')
-  if (field === 'ncm' && !ncmInfo(value)) throw new DomainError('NCM não encontrado na tabela oficial')
-  if (field === 'class' && !state.itemClasses.some(entry => entry.id === value)) throw new DomainError('Classificação não encontrada')
-  if (!reason.trim()) throw new DomainError('A justificativa é obrigatória')
-  if (catalog.keyChanges.some(change => change.field === field && change.status === 'Pendente')) throw new DomainError('Já existe uma solicitação pendente para este campo')
-  const request: KeyChangeRequest = {
-    id: nextId(state, 'EXC'), field, from, to: value, reason: reason.trim(),
-    originModule: origin.module.trim(), originId: origin.id.trim(),
-    requestedBy: actor, requestedAt: now(), status: 'Pendente',
-  }
-  catalog.keyChanges.unshift(request)
-  commit(catalog, actor, [{ field: `${CHANGE_LABEL[field]} (solicitado)`, from, to: value, reason: `${request.originModule} ${request.originId}: ${request.reason}` }])
-  if (catalog.lifecycle === 'Ativo') transition(state, item, 'Alteração pendente', actor, 'Alteração solicitada. Os dados vigentes continuam até a aprovação')
-  log(state, 'Produtos', actor, `${item.code}: ${CHANGE_LABEL[field]} aguardando aprovação, origem ${request.originModule} ${request.originId}`, undefined, item.id)
-  return request
-}
-
-export function decideKeyChange(state: ErpState, itemId: string, requestId: string, approve: boolean, note: string, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
-  const catalog = ensure(item)
-  if (!hasFullAccess(role)) throw new DomainError('Exceção em campo-chave é decidida pela gestão do cadastro')
-  const request = catalog.keyChanges.find(entry => entry.id === requestId)
-  if (!request || request.status !== 'Pendente') throw new DomainError('Solicitação não encontrada ou já decidida')
-  if (request.requestedBy === actor) throw new DomainError('Quem solicitou não aprova a própria exceção')
-  if (!approve && !note.trim()) throw new DomainError('Informe o motivo da recusa')
-  if (approve && request.field === 'ncm' && ncmInfo(request.to)!.st && !catalog.cest) throw new DomainError('O novo NCM exige CEST. Preencha o CEST antes de aprovar')
-  request.status = approve ? 'Aprovada' : 'Recusada'
-  request.decidedBy = actor
-  request.decidedAt = now()
-  request.note = note.trim() || undefined
-  const label = CHANGE_LABEL[request.field]
-  if (approve) {
-    if (request.field === 'ncm') catalog.ncm = request.to
-    else if (request.field === 'unit') item.unit = request.to
-    else if (request.field === 'name') item.name = request.to
-    else catalog.classId = request.to
-  }
-  commit(catalog, actor, [{ field: `${label} (${approve ? 'alteração aprovada' : 'alteração recusada'})`, from: request.from, to: approve ? request.to : request.from, reason: approve ? request.reason : request.note }])
-  if (catalog.lifecycle === 'Alteração pendente' && !catalog.keyChanges.some(entry => entry.status === 'Pendente')) {
-    transition(state, item, 'Ativo', actor, 'Alteração decidida. Os dados vigentes seguem')
-  }
-  log(state, 'Produtos', actor, `${item.code}: ${label} ${approve ? 'aprovada' : 'recusada'}`, undefined, item.id)
-}
-
-/* ---------- Ciclo de vida ---------- */
-
-export function submitItem(state: ErpState, itemId: string, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
-  const catalog = editable(item, role, 'ciclo')
-  if (catalog.lifecycle !== 'Em criação') throw new DomainError('Só um produto em criação segue para homologação')
-  const missing = missingAttributes(state, item)
-  if (missing.length) throw new DomainError(`Preencha os atributos obrigatórios da classe: ${missing.map(def => def.label).join(', ')}`)
-  catalog.approvals = {}
-  transition(state, item, 'Em homologação', actor, 'Cadastro completo, enviado aos aprovadores')
-}
-
-export function approveItem(state: ErpState, itemId: string, approval: ApprovalRole, actor: string, actorRole: Role) {
-  const item = findItem(state, itemId)
-  const catalog = ensure(item)
-  if (catalog.lifecycle !== 'Em homologação') throw new DomainError('A aprovação acontece com o item em homologação')
-  if (!requiredApprovals(item).includes(approval)) throw new DomainError('Este papel não homologa este tipo de item')
-  if (!canApprove(actorRole, approval)) throw new DomainError(`A homologação é por papel. O perfil ${actorRole} não registra a aprovação ${APPROVAL_LABEL[approval].toLowerCase()}`)
-  const issues = approvalIssues(item, approval)
-  if (issues.length) throw new DomainError(`Antes de aprovar: ${issues.join('; ')}`)
-  catalog.approvals[approval] = actor
-  commit(catalog, actor, [{ field: `Aprovação ${APPROVAL_LABEL[approval].toLowerCase()}`, from: '', to: actor }])
-  if (!activationIssues(state, item).length) {
-    transition(state, item, 'Ativo', actor, 'Todas as aprovações registradas. Código, tipo, unidade base e NCM congelados')
-    return 'Ativo' as const
-  }
-  return 'Em homologação' as const
-}
-
-export function finishActivation(state: ErpState, itemId: string, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
-  const catalog = editable(item, role, 'ciclo')
-  if (catalog.lifecycle !== 'Em homologação') throw new DomainError('O item não está em homologação')
-  const issues = activationIssues(state, item)
-  if (issues.length) throw new DomainError(issues.join('. '))
-  transition(state, item, 'Ativo', actor, 'Ativado. Código, tipo, unidade base e NCM congelados')
-}
-
-export function returnItem(state: ErpState, itemId: string, reason: string, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
-  const catalog = ensure(item)
-  if (catalog.lifecycle !== 'Em homologação') throw new DomainError('A devolução vale para item em homologação')
-  if (!(APPROVER[role] ?? []).some(approval => requiredApprovals(item).includes(approval)) && !canEdit(role, 'ciclo')) throw new DomainError('Só um aprovador do item pode devolver')
-  if (!reason.trim()) throw new DomainError('Informe o motivo da devolução')
-  catalog.approvals = {}
-  transition(state, item, 'Em criação', actor, `Devolvido: ${reason.trim()}`)
-}
-
-export function blockItem(state: ErpState, itemId: string, reason: string, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
-  const catalog = editable(item, role, 'ciclo')
-  if (catalog.lifecycle !== 'Ativo') throw new DomainError('Só um item ativo pode ser bloqueado')
-  if (!reason.trim()) throw new DomainError('Informe o motivo do bloqueio')
-  transition(state, item, 'Bloqueado', actor, `${reason.trim()}. Não entra em transação nova; saldo e histórico ficam`)
-}
-
-export function reactivateItem(state: ErpState, itemId: string, reason: string, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
-  const catalog = editable(item, role, 'ciclo')
-  if (catalog.lifecycle !== 'Bloqueado') throw new DomainError('Só um item bloqueado volta a ativo')
-  if (!reason.trim()) throw new DomainError('Informe o motivo da reativação')
-  transition(state, item, 'Ativo', actor, reason.trim())
-}
-
-export function obsoleteItem(state: ErpState, itemId: string, reason: string, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
-  const catalog = editable(item, role, 'ciclo')
-  if (catalog.lifecycle !== 'Ativo' && catalog.lifecycle !== 'Bloqueado') throw new DomainError('Obsoletar vale para item ativo ou bloqueado')
-  if (!reason.trim()) throw new DomainError('Informe o motivo')
-  transition(state, item, 'Obsoleto', actor, `${reason.trim()}. ${item.stock > 0 ? 'Sai do planejamento; o saldo restante continua sendo consumido' : 'Sai do planejamento'}`)
 }
 
 /** O que impede inativar: saldo e qualquer documento em aberto. */
@@ -882,45 +897,6 @@ export function openPendencies(state: ErpState, itemId: string): string[] {
   return list
 }
 
-export function requestInactivation(state: ErpState, itemId: string, reason: string, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
-  const catalog = editable(item, role, 'ciclo')
-  if (!['Ativo', 'Alteração pendente', 'Bloqueado', 'Obsoleto'].includes(catalog.lifecycle)) throw new DomainError('A inativação parte de um item em uso')
-  if (!reason.trim()) throw new DomainError('Informe o motivo')
-  transition(state, item, 'Inativação pendente', actor, reason.trim())
-}
-
-/** Aprova a inativação. Estoque, ordens e pedidos já abertos seguem. Solicitações pendentes são negadas. */
-export function approveInactivation(state: ErpState, itemId: string, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
-  const catalog = editable(item, role, 'ciclo')
-  if (catalog.lifecycle !== 'Inativação pendente') throw new DomainError('Não há inativação pendente para aprovar')
-  for (const change of catalog.keyChanges.filter(entry => entry.status === 'Pendente')) {
-    change.status = 'Recusada'
-    change.decidedBy = actor
-    change.decidedAt = now()
-    change.note = 'Item inativado. A solicitação foi negada.'
-  }
-  transition(state, item, 'Inativo', actor, 'Inativado. Estoque, ordens e pedidos já abertos seguem. Novas solicitações ficam bloqueadas.')
-}
-
-export function rejectInactivation(state: ErpState, itemId: string, reason: string, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
-  const catalog = editable(item, role, 'ciclo')
-  if (catalog.lifecycle !== 'Inativação pendente') throw new DomainError('Não há inativação pendente')
-  if (!reason.trim()) throw new DomainError('Informe o motivo da recusa')
-  const back = catalog.keyChanges.some(entry => entry.status === 'Pendente') ? 'Alteração pendente' : 'Ativo'
-  transition(state, item, back, actor, `Inativação recusada: ${reason.trim()}`)
-}
-
-export function inactivateItem(state: ErpState, itemId: string, reason: string, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
-  if (ensure(item).lifecycle !== 'Inativação pendente') {
-    requestInactivation(state, itemId, reason, actor, role)
-  }
-  return approveInactivation(state, itemId, actor, role)
-}
-
 export type ItemUsage = { sellable: boolean; purchasable: boolean; stockable: boolean; manufacturable: boolean; assetizable: boolean }
 
 /** Indicadores de uso. Sem cadastro próprio, saem do tipo. */
@@ -938,9 +914,8 @@ export function usageOf(item: Item): ItemUsage {
 }
 
 export function setItemUsage(state: ErpState, itemId: string, usage: ItemUsage, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
+  const item = editTarget(state, itemId)
   const catalog = editable(item, role, 'nucleo')
-  if (isLocked(item)) throw new DomainError('Depois da ativação, os indicadores de uso mudam por solicitação com origem externa')
   item.behaviors = { ...usage }
   commit(catalog, actor, [{ field: 'Indicadores de uso', from: '', to: Object.entries(usage).filter(([, on]) => on).map(([key]) => key).join(', ') }])
 }
@@ -966,8 +941,10 @@ export function references(state: ErpState, itemId: string): string[] {
 
 export function deleteItem(state: ErpState, itemId: string, reason: string, actor: string, role: Role = 'Gestor') {
   const item = findItem(state, itemId)
-  const catalog = editable(item, role, 'ciclo')
-  if (catalog.lifecycle !== 'Em criação' && catalog.lifecycle !== 'Inativo') throw new DomainError('Só produto em criação ou item inativo pode ser excluído')
+  const catalog = guard(item, role, 'ciclo')
+  const neverPublished = catalog.lifecycle === 'Em criação ou revisão' && !catalog.publishedVersion
+  if (!neverPublished && catalog.lifecycle !== 'Inativo') throw new DomainError('Só produto em criação (nunca publicado) ou inativo pode ser excluído')
+  if (item.draft) throw new DomainError('Descarte a revisão aberta antes de excluir')
   if (!reason.trim()) throw new DomainError('Informe o motivo da exclusão')
   if (item.stock > 0) throw new DomainError('Item com saldo não pode ser excluído')
   const refs = references(state, itemId)
@@ -994,20 +971,62 @@ export function restoreItem(state: ErpState, itemId: string, actor: string, role
   commit(catalog, actor, [{ field: 'Exclusão lógica', from: 'Excluído', to: 'Restaurado' }])
 }
 
+/* ---------- Revisão do produto publicado ---------- */
+
+/**
+ * Abre a revisão: uma cópia do cadastro inteiro volta a "Em criação ou revisão" a partir da versão publicada,
+ * que continua valendo até a próxima publicação. Produto inativo também é revisado; a publicação o reativa.
+ * Com a revisão já aberta, devolve a mesma.
+ */
+export function openItemRevision(state: ErpState, itemId: string, actor: string, role: Role = 'Gestor', origin?: RevisionOrigin, layer: CatalogLayer = 'ciclo') {
+  const item = findItem(state, itemId)
+  const catalog = guard(item, role, layer)
+  if (catalog.lifecycle === 'Em criação ou revisão') throw new DomainError(`${item.code} ainda está em criação: edite o cadastro direto`)
+  if (item.draft) {
+    if (origin && !item.draft.catalog?.revisionOrigin) item.draft.catalog!.revisionOrigin = origin
+    return item.draft
+  }
+  commit(catalog, actor, [{ field: 'Revisão', from: '', to: `Aberta a partir da v${catalog.publishedVersion}${origin ? ` (${origin.id})` : ''}` }])
+  const { draft: _ignored, ...published } = item
+  void _ignored
+  const draft = JSON.parse(JSON.stringify(published)) as Item
+  draft.catalog!.lifecycle = 'Em criação ou revisão'
+  draft.catalog!.revisionOrigin = origin
+  item.draft = draft
+  if (needsStructure(item) && !isBlockLocked(item, 'estrutura') && canEdit(role, 'manufatura') && !state.productRevisions.some(entry => entry.itemId === itemId && entry.status === 'Rascunho')) {
+    openBomVersion(state, itemId, origin ? `${origin.id} · revisão do produto` : 'Revisão do produto', actor, role)
+  }
+  log(state, 'Produtos', actor, `${item.code}: revisão aberta a partir da v${catalog.publishedVersion}`, undefined, item.id)
+  return draft
+}
+
+/** Descarta a revisão aberta e o rascunho de estrutura dela. A versão publicada segue como estava. */
+export function discardItemRevision(state: ErpState, itemId: string, actor: string, role: Role = 'Gestor') {
+  const item = findItem(state, itemId)
+  const catalog = guard(item, role, 'ciclo')
+  if (!item.draft) throw new DomainError('Não há revisão aberta neste produto')
+  item.draft = undefined
+  state.productRevisions = state.productRevisions.filter(entry => !(entry.itemId === itemId && entry.status === 'Rascunho'))
+  commit(catalog, actor, [{ field: 'Revisão', from: 'Aberta', to: 'Descartada' }])
+  log(state, 'Produtos', actor, `${item.code}: revisão descartada`, undefined, item.id)
+}
+
 /* ---------- Versões de estrutura ---------- */
 
+/** Rascunho da estrutura e do roteiro. Nasce da vigente e é liberado junto com a publicação do produto. */
 export function openBomVersion(state: ErpState, itemId: string, notes: string, actor: string, role: Role = 'Gestor') {
   const item = findItem(state, itemId)
-  if (!layersOf(item).includes('manufatura')) throw new DomainError('Este tipo de item não tem estrutura')
-  editable(item, role, 'manufatura')
-  if (state.productRevisions.some(entry => entry.itemId === itemId && entry.status === 'Rascunho')) throw new DomainError('Já existe uma versão em rascunho. Conclua ou descarte antes')
+  const target = editTarget(state, itemId)
+  if (!layersOf(target).includes('manufatura') || isBlockLocked(target, 'estrutura')) throw new DomainError('Este tipo de item não tem estrutura')
+  editable(target, role, 'manufatura')
+  if (state.productRevisions.some(entry => entry.itemId === itemId && entry.status === 'Rascunho')) throw new DomainError('Já existe uma versão em rascunho. Publique o produto ou descarte antes')
   const codes = state.productRevisions.filter(entry => entry.itemId === itemId).map(entry => entry.code)
   const last = [...codes, item.revision ?? ''].filter(Boolean).sort().pop()
   const code = last ? String.fromCharCode(last.charCodeAt(0) + 1) : 'A'
   const revision: ProductRevision = {
     id: `rev-${itemId}-${code.toLowerCase()}-${nextId(state, 'RV').split('-')[1]}`, itemId, code, status: 'Rascunho', createdAt: now(), createdBy: actor,
-    checklist: [{ label: 'Estrutura conferida', done: false }, ...(hasRouting(item) ? [{ label: 'Roteiro conferido', done: false }] : [])],
     notes: notes.trim() || 'Alteração controlada da estrutura', lines: (item.bom ?? []).map(line => ({ ...line })),
+    kitServices: item.kitServices?.map(line => ({ ...line })),
     routing: hasRouting(item) ? (item.routing ?? []).map(step => ({ ...step, instructions: [...step.instructions] })) : undefined,
   }
   state.productRevisions.unshift(revision)
@@ -1018,13 +1037,13 @@ export function openBomVersion(state: ErpState, itemId: string, notes: string, a
 export function setBomLine(state: ErpState, revisionId: string, componentId: string, quantity: number, actor: string, role: Role = 'Gestor', loss?: number) {
   const revision = draftRevision(state, revisionId)
   const item = findItem(state, revision.itemId)
-  editable(item, role, 'manufatura')
+  editable(editTarget(state, item.id), role, 'manufatura')
   if (!(quantity > 0)) throw new DomainError('A quantidade tem de ser maior que zero')
   if (loss !== undefined && !(loss >= 0 && loss < 100)) throw new DomainError('A perda prevista fica entre 0 e 99%')
   const component = findItem(state, componentId)
   if (component.id === item.id) throw new DomainError('O item não pode ser componente de si mesmo')
   if (containsInTree(state, component.id, item.id)) throw new DomainError(`${component.code} já usa ${item.code} na estrutura: isso criaria um ciclo`)
-  if (!inUse(catalogOf(component).lifecycle)) throw new DomainError(`${component.code} está ${catalogOf(component).lifecycle.toLowerCase()}: só componente em uso entra em versão nova`)
+  if (!inUse(catalogOf(component).lifecycle)) throw new DomainError(`${component.code} está ${situationLabel(component).toLowerCase()}: só produto Ativo entra em estrutura`)
   if (catalogOf(component).nature === 'Serviço' || catalogOf(component).nature === 'Imobilizado') throw new DomainError('Serviço e imobilizado não entram em estrutura')
   revision.lines ??= []
   const line = revision.lines.find(entry => entry.itemId === componentId)
@@ -1032,29 +1051,48 @@ export function setBomLine(state: ErpState, revisionId: string, componentId: str
     line.quantity = quantity
     if (loss !== undefined) line.loss = loss || undefined
   } else revision.lines.push({ itemId: componentId, quantity, loss: loss || undefined })
-  revision.checklist.forEach(entry => { entry.done = false })
+  void actor
+}
+
+/**
+ * Serviço do banco de serviços na composição do kit virtual. Só o kit virtual recebe serviço; produto acabado
+ * estocado continua com o serviço no roteiro. O serviço precisa estar ativo e liberado para venda.
+ */
+export function setKitService(state: ErpState, revisionId: string, serviceId: string, quantity: number, actor: string, role: Role = 'Gestor') {
+  const revision = draftRevision(state, revisionId)
+  const item = findItem(state, revision.itemId)
+  editable(editTarget(state, item.id), role, 'manufatura')
+  if (!isKitVirtual(editTarget(state, item.id))) throw new DomainError('Serviço só entra na composição de kit virtual. No produto fabricado, o serviço vai no roteiro')
+  if (!(quantity > 0)) throw new DomainError('A quantidade tem de ser maior que zero')
+  const service = state.services.find(entry => entry.id === serviceId)
+  if (!service || service.deletedAt) throw new DomainError('Serviço não encontrado no banco de serviços')
+  if (service.status !== 'Ativo') throw new DomainError(`${service.code} está inativo: só serviço ativo entra no kit`)
+  if (!service.sellable) throw new DomainError(`${service.code} não está liberado para venda no banco de serviços`)
+  revision.kitServices ??= []
+  const line = revision.kitServices.find(entry => entry.serviceId === serviceId)
+  if (line) line.quantity = quantity
+  else revision.kitServices.push({ serviceId, quantity })
+  void actor
+}
+
+export function removeKitService(state: ErpState, revisionId: string, serviceId: string, actor: string, role: Role = 'Gestor') {
+  const revision = draftRevision(state, revisionId)
+  editable(editTarget(state, revision.itemId), role, 'manufatura')
+  revision.kitServices = (revision.kitServices ?? []).filter(entry => entry.serviceId !== serviceId)
   void actor
 }
 
 export function removeBomLine(state: ErpState, revisionId: string, componentId: string, actor: string, role: Role = 'Gestor') {
   const revision = draftRevision(state, revisionId)
-  editable(findItem(state, revision.itemId), role, 'manufatura')
+  editable(editTarget(state, revision.itemId), role, 'manufatura')
   revision.lines = (revision.lines ?? []).filter(entry => entry.itemId !== componentId)
-  revision.checklist.forEach(entry => { entry.done = false })
   void actor
-}
-
-export function toggleRevisionCheck(state: ErpState, revisionId: string, label: string, role: Role = 'Gestor') {
-  const revision = draftRevision(state, revisionId)
-  editable(findItem(state, revision.itemId), role, 'manufatura')
-  const check = revision.checklist.find(entry => entry.label === label)
-  if (check) check.done = !check.done
 }
 
 export function discardBomVersion(state: ErpState, revisionId: string, actor: string, role: Role = 'Gestor') {
   const revision = draftRevision(state, revisionId)
   const item = findItem(state, revision.itemId)
-  editable(item, role, 'manufatura')
+  editable(editTarget(state, item.id), role, 'manufatura')
   state.productRevisions = state.productRevisions.filter(entry => entry.id !== revisionId)
   log(state, 'Engenharia', actor, `${item.code}: versão ${revision.code} descartada`, undefined, item.id)
 }
@@ -1067,18 +1105,28 @@ export function defaultCatalog(item: Pick<Item, 'id' | 'name' | 'type' | 'family
   const typed = typedDefaults(item.type)
   const at = '2026-08-01T12:00:00.000Z'
   const gtin = preset.gtin ?? ''
+  const published = (preset.lifecycle ?? 'Ativo') !== 'Em criação ou revisão'
   return {
     ...blankCatalog(nature),
     ...typed,
+    ...typedBudget(item.type),
     ...preset,
     barcodes: preset.barcodes ?? (gtin ? [{ code: gtin, kind: 'EAN-13', unit: item.unit ?? 'un', main: true }] : []),
     createdAt: at, createdBy: 'Carga inicial', updatedAt: at, updatedBy: 'Carga inicial', version: 1,
     conversions: preset.conversions ?? typed.conversions ?? [],
     branches: preset.branches ?? [],
-    approvals: preset.approvals ?? (preset.lifecycle && preset.lifecycle !== 'Ativo' ? {} : Object.fromEntries(requiredFor(item, nature).map(role => [role, 'Carga inicial']))),
-    keyChanges: preset.keyChanges ?? [],
+    publishedVersion: preset.publishedVersion ?? (published ? 1 : 0),
+    history: preset.history ?? (published ? [{ id: `hist-${item.id}-1`, at, actor: 'Carga inicial', version: 1, events: [{ label: 'Versão', before: '—', after: 'v1' }] }] : []),
     audit: preset.audit ?? [{ at, actor: 'Carga inicial', version: 1, text: 'Item incorporado ao cadastro único' }],
   }
+}
+
+/** Categoria de orçamento sugerida pelo tipo; o produto em processo e o acabado não têm suprimentos. */
+function typedBudget(type: ItemType): Partial<ItemCatalog> {
+  const category: Partial<Record<ItemType, string>> = {
+    '00': 'Peças e componentes', '01': 'Matéria-prima', '02': 'Embalagem', '06': 'Peças e componentes', '07': 'Material de uso e consumo', '08': 'Ativo imobilizado',
+  }
+  return { budgetCategory: category[type] ?? '', patrimonial: type === '08' }
 }
 
 /** Caminho na árvore para os itens da carga inicial. */
@@ -1118,8 +1166,8 @@ const SEED_PATH: Record<string, string[]> = {
 }
 
 function typedDefaults(type: ItemType): Partial<ItemCatalog> {
-  if (type === '04') return { ncm: '39269090', cest: '28.061.00', weightKg: 0.8 }
-  if (type === '03' || type === '06') return { ncm: '39269090', cest: '28.061.00', lot: true, weightKg: 0.12 }
+  if (type === '04') return { ncm: '39269090', cest: '28.061.00', weightKg: 0.8, grossWeightKg: 0.95, entryLocation: 'Estoque de expedição' }
+  if (type === '03' || type === '06') return { ncm: '39269090', cest: '28.061.00', lot: true, entryLocation: 'Estoque de produção' }
   if (type === '01') return { ncm: '39033090', lot: true, conversions: [{ unit: 'saco', factor: 25, context: 'Compra' }] }
   if (type === '00') return { ncm: '85444200' }
   if (type === '02') return { ncm: '48191000', conversions: [{ unit: 'fardo', factor: 20, context: 'Compra' }] }
@@ -1148,26 +1196,28 @@ const PRESET: Record<string, Partial<ItemCatalog>> = {
   'cst040435': { commercialName: 'Case Impact Parafusada para Samsung Tab A11 SM-X133', ncm: '42029200', weightKg: 0.64 },
   'bse040021': { commercialName: 'Base Adesiva Tamanho C', ncm: '39269090', weightKg: 0.12 },
   'mp-abs-cinza': {
-    lifecycle: 'Em criação', ncm: '', approvals: {}, conversions: [],
+    lifecycle: 'Em criação ou revisão', ncm: '', conversions: [],
     audit: [{ at: '2026-10-16T11:00:00.000Z', actor: 'Eduardo Freitas', version: 1, text: 'Cadastro em criação para a resina cinza. Ainda não entra em compra nem em produção.' }],
   },
   'cp-pelic-11': {
-    lifecycle: 'Em homologação', ncm: '70071900', approvals: { fiscal: 'Patrícia Melo' },
-    audit: [{ at: '2026-10-17T15:00:00.000Z', actor: 'Eduardo Freitas', version: 2, text: 'Enviado para homologação. Fiscal já validou o NCM.' }],
+    lifecycle: 'Em criação ou revisão', ncm: '70071900',
+    audit: [{ at: '2026-10-17T15:00:00.000Z', actor: 'Eduardo Freitas', version: 2, text: 'Cadastro quase completo: falta a categoria de orçamento.' }],
   },
-  'kt-vitrine': { nature: 'Kit virtual', lifecycle: 'Em homologação', commercialName: 'Kit vitrine Impact + película', approvals: { fiscal: 'Patrícia Melo', pcp: 'Paulo Mendes' } },
+  'kt-vitrine': { nature: 'Kit virtual', lifecycle: 'Em criação ou revisão', commercialName: 'Kit vitrine Impact + película' },
   'kf-frota': { commercialName: 'Kit frota Impact (5 cases)', gtin: withCheckDigit('789123450006') },
   'im-rack': {
     ncm: '94032090',
     lifecycle: 'Inativo',
+    publishedVersion: 2,
+    history: [
+      {
+        id: 'hist-im-rack-2', at: '2026-09-12T11:00:00.000Z', actor: 'Patrícia Melo',
+        events: [{ label: 'Status', before: 'Ativo', after: 'Inativo' }, { label: 'Justificativa da inativação', before: '—', after: 'Rack retirado de uso; substituído pelo carrinho da expedição.' }],
+      },
+      { id: 'hist-im-rack-1', at: '2026-08-01T12:00:00.000Z', actor: 'Carga inicial', version: 2, events: [{ label: 'Versão', before: 'v1', after: 'v2' }, { label: 'Categoria de orçamento', before: '—', after: 'Ativo imobilizado' }] },
+    ],
     audit: [{ at: '2026-09-12T11:00:00.000Z', actor: 'Patrícia Melo', version: 2, text: 'Rack retirado de uso. O saldo que restou fica no histórico.' }],
   },
-}
-
-function requiredFor(item: Pick<Item, 'id' | 'type'>, nature: ItemNature): ApprovalRole[] {
-  const catalog = blankCatalog(nature)
-  if (item.id.startsWith('fe-')) catalog.tooling = { kind: 'Molde', cavities: 1, activeCavities: 1, cycleSeconds: 1, shotWeightG: 0, compatibleResourceIds: [], owner: 'Roboflex', lifeShots: 1, value: 1 }
-  return requiredApprovals({ id: item.id, code: '', name: '', type: item.type, unit: '', stock: 0, minimum: 0, location: '', cost: 0, catalog })
 }
 
 export function blankCatalog(nature: ItemNature): ItemCatalog {
@@ -1175,9 +1225,10 @@ export function blankCatalog(nature: ItemNature): ItemCatalog {
     nature, classId: '', lifecycle: 'Ativo', version: 1, createdAt: '', createdBy: '', updatedAt: '', updatedBy: '',
     ncm: '', cest: '', origin: '0', cClassTrib: '000001', exTipi: '', benefits: [], reform: [],
     gtin: '', gtinTax: '', barcodes: [], commercialName: '', brand: '', productLine: '', categories: [], prices: [],
-    lot: false, expiry: false, serial: false, allowNegative: false, weightKg: 0, lengthCm: 0, widthCm: 0, heightCm: 0,
+    lot: false, expiry: false, serial: false, allowNegative: false, weightKg: 0, grossWeightKg: 0, lengthCm: 0, widthCm: 0, heightCm: 0,
+    budgetCategory: '', patrimonial: false, entryLocation: '', inspectionSteps: [], publishedVersion: 0, history: [],
     minLot: 0, lotMultiple: 0, productionLeadDays: 0, costs: [], media: [], projectLinks: [], attributes: {},
-    branches: [], conversions: [], approvals: {}, keyChanges: [], audit: [],
+    branches: [], conversions: [], audit: [],
   }
 }
 
@@ -1205,20 +1256,27 @@ export function commit(catalog: ItemCatalog, actor: string, changes: Change[]) {
   }
 }
 
-function transition(state: ErpState, item: Item, to: ItemLifecycle, actor: string, reason: string) {
-  const catalog = ensure(item)
-  const from = catalog.lifecycle
-  catalog.lifecycle = to
-  commit(catalog, actor, [{ field: 'Situação', from, to, reason }])
-  log(state, 'Produtos', actor, `${item.code}: ${from} → ${to}`, undefined, item.id)
-}
-
-export function editable(item: Item, role: Role, layer: CatalogLayer) {
+/** Permissão sobre a camada, sem olhar a situação: envio ao Omie, exclusão e decisões do ciclo. */
+export function guard(item: Item, role: Role, layer: CatalogLayer) {
   const catalog = ensure(item)
   if (catalog.deletedAt) throw new DomainError('Item excluído não pode ser alterado')
   if (!canEdit(role, layer)) throw new DomainError(`O perfil ${role} não altera ${LAYER_LABEL[layer].toLowerCase()}. Quem altera: ${editorsLabel(layer)}`)
-  if (catalog.lifecycle === 'Inativo' && layer !== 'ciclo') throw new DomainError('Item inativo não pode ser alterado')
   return catalog
+}
+
+/** O cadastro só muda em criação ou revisão. A versão publicada continua valendo até a próxima publicação. */
+export function editable(item: Item, role: Role, layer: CatalogLayer) {
+  const catalog = guard(item, role, layer)
+  if (catalog.lifecycle !== 'Em criação ou revisão') {
+    throw new DomainError(`${item.code} está ${catalog.lifecycle.toLowerCase()}: abra uma revisão para alterar o cadastro`)
+  }
+  return catalog
+}
+
+/** O que a tela edita: a revisão aberta do produto publicado ou o próprio produto em criação. */
+export function editTarget(state: ErpState, itemId: string) {
+  const item = findItem(state, itemId)
+  return item.draft ?? item
 }
 
 function draftRevision(state: ErpState, revisionId: string) {

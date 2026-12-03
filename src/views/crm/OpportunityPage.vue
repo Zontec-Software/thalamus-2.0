@@ -23,8 +23,8 @@ import CrumbBack from '../../components/CrumbBack.vue'
 import RecordTimeline from '../../components/records/RecordTimeline.vue'
 import StatusBadge from '../../components/StatusBadge.vue'
 import NewProposalModal from '../../components/sales/NewProposalModal.vue'
-import { proposalNumber } from '../../domain/commercial'
-import { addDays, today } from '../../domain/engine'
+import { demandCatalog, externalActions, opportunityCac, proposalNumber } from '../../domain/commercial'
+import { today } from '../../domain/engine'
 import { PRODUCT_STAGES, SOLUTION_STAGES, funnelOf, opportunityIsOpen, opportunityIsWon, proposalTotal, stageBlockers, stageIsReturn } from '../../domain/enterprise'
 import { useErpStore } from '../../stores/erp'
 import { useUiStore } from '../../stores/ui'
@@ -44,7 +44,7 @@ const store = useErpStore()
 const ui = useUiStore()
 const route = useRoute()
 const router = useRouter()
-const { tenantName } = useCrmScope()
+const { companyName, companyOfRecord } = useCrmScope()
 const { sources } = useCrmLists()
 
 const opportunity = computed(() => store.state.opportunities.find(entry => entry.id === route.params.id))
@@ -55,13 +55,10 @@ const stageIndex = computed(() => opportunity.value ? stages.value.indexOf(oppor
 const partner = computed(() => store.state.partners.find(entry => entry.id === opportunity.value?.partnerId))
 const contact = computed(() => partner.value?.contacts.find(entry => entry.name === opportunity.value?.contact))
 const proposals = computed(() => store.state.proposals.filter(entry => entry.opportunityId === opportunity.value?.id && entry.status !== 'Rascunho'))
-const demands = computed(() => store.state.demands.filter(entry => entry.origin === 'Oportunidade' && entry.originId === opportunity.value?.id))
-const demandCost = computed(() => demands.value.reduce((sum, entry) => sum + (entry.estimatedCost ?? 0), 0))
-const changes = computed(() => store.state.engineeringChanges.filter(entry => entry.opportunityId === opportunity.value?.id))
-const projects = computed(() => store.state.projects.filter(entry => entry.opportunityId === opportunity.value?.id))
+const cac = computed(() => opportunity.value ? opportunityCac(store.state, opportunity.value.id) : { total: 0, count: 0 })
 const people = computed(() => store.state.users.filter(entry => entry.active !== false && !entry.platformMaster).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR')))
-const materials = computed(() => store.state.items.filter(entry => entry.type === '01' || entry.type === '02' || entry.type === '07'))
-const services = computed(() => store.state.services.filter(entry => entry.status === 'Ativo'))
+/** Demanda pede item do catálogo de venda, com o preço de venda: ele forma o CAC. */
+const catalog = computed(() => demandCatalog(store.state))
 const defaultStatus = computed(() => !opportunity.value ? '' : opportunityIsWon(opportunity.value) ? 'Ganho' : opportunity.value.stage === 'Perdido' ? 'Perdido' : 'Em andamento')
 
 /* Texto livre: título, status, motivação e solução. Gravam ao sair do campo. */
@@ -88,7 +85,7 @@ const losing = reactive({ open: false, reason: '' })
 function move(stage: Opportunity['stage']) {
   const entry = opportunity.value
   if (!entry || closed.value || stage === entry.stage) return
-  if (stage === 'Ganho' || stage === 'Conquistado') return ui.notify('info', 'A oportunidade é ganha ao aprovar uma proposta')
+  if (stage === 'Ganho' || stage === 'Conquistado') return ui.notify('info', 'A oportunidade é ganha ao aceitar uma proposta')
   if (stageIsReturn(entry, stage)) Object.assign(returning, { open: true, stage, reason: '' })
   else store.moveOpportunity(entry.id, stage)
 }
@@ -104,39 +101,30 @@ function lose() {
 
 /* Ações. Cada tipo pede o que precisa; Ligação e Visita com ata já entram concluídas. */
 const blankAction = () => ({
-  kind: 'Tarefa' as ActionKind, text: '', details: '', assigneeId: '', due: addDays(today(), 1), start: `${addDays(today(), 1)}T09:00`,
-  hasMinutes: false, minutes: '', participants: '', demandKind: 'Produto' as 'Produto' | 'Serviço', itemId: '', serviceId: '', quantity: 1,
+  kind: 'Tarefa' as ActionKind, text: '', details: '', assigneeId: '', due: today(), start: '',
+  hasMinutes: false, minutes: '', participants: '', demandKind: 'Produto' as 'Produto' | 'Serviço', demandKey: '', quantity: 1,
 })
 const action = reactive(blankAction())
-watch(() => action.kind, kind => Object.assign(action, { ...blankAction(), kind }))
-const demandPrice = computed(() => action.demandKind === 'Produto'
-  ? store.state.items.find(entry => entry.id === action.itemId)?.cost ?? 0
-  : store.state.services.find(entry => entry.id === action.serviceId)?.cost ?? 0)
+watch(() => action.kind, kind => Object.assign(action, { ...blankAction(), kind, due: kind === 'Tarefa' ? today() : '' }))
+const demandOptions = computed(() => catalog.value.filter(entry => action.demandKind === 'Produto' ? !!entry.itemId : !!entry.serviceId))
+const demandChoice = computed(() => catalog.value.find(entry => entry.key === action.demandKey))
+const letters = (value: string) => value.replace(/[^\p{L}]/gu, '').length
 const actionReady = computed(() => {
   switch (action.kind) {
     case 'Tarefa': return !!action.text.trim() && !!action.assigneeId && !!action.due
-    case 'Reunião': return !!action.text.trim() && !!action.start
-    case 'Visita': return !!action.text.trim() && !!action.due && (!action.hasMinutes || (action.minutes.trim().length >= 3 && !!action.participants.trim()))
-    case 'Demanda': return (action.demandKind === 'Produto' ? !!action.itemId : !!action.serviceId) && action.quantity > 0 && !!action.due
-    case 'Ligação': return action.minutes.trim().length >= 3
-    default: return action.text.trim().length >= 5 && !!action.due
+    case 'Reunião': return !!action.text.trim() && !!action.start && !!action.details.trim()
+    case 'Visita': return !!action.text.trim() && !!action.due && (!action.hasMinutes || letters(action.minutes) >= 3)
+    case 'Demanda': return !!demandChoice.value && action.quantity > 0 && !!action.due
+    case 'Ligação': return letters(action.minutes) >= 3
+    default: return !!action.text.trim() && !!action.due
   }
 })
 function register() {
   const entry = opportunity.value
   if (!entry || !actionReady.value) return
-  const done = () => Object.assign(action, { ...blankAction(), kind: action.kind })
+  const done = () => Object.assign(action, { ...blankAction(), kind: action.kind, due: action.kind === 'Tarefa' ? today() : '' })
   if (action.kind === 'Demanda') {
-    const item = store.state.items.find(option => option.id === action.itemId)
-    const service = store.state.services.find(option => option.id === action.serviceId)
-    const description = [action.demandKind === 'Produto' ? item?.name : service?.name, action.details.trim()].filter(Boolean).join(' · ')
-    const created = store.createDemand({
-      kind: action.demandKind === 'Produto' ? 'Material' : 'Serviço', itemId: action.demandKind === 'Produto' ? action.itemId : undefined,
-      serviceId: action.demandKind === 'Serviço' ? action.serviceId : undefined, description, quantity: action.quantity,
-      estimatedCost: demandPrice.value * action.quantity || undefined, origin: 'Oportunidade', originId: entry.id, neededBy: action.due,
-      priority: 'Normal', assigneeRole: 'Compras', notes: action.details.trim() || undefined,
-    })
-    if (created) done()
+    if (store.requestOpportunityDemand(entry.id, { key: action.demandKey, quantity: action.quantity, deadline: action.due, notes: action.details })) done()
     return
   }
   if (action.kind === 'PAP') {
@@ -144,25 +132,18 @@ function register() {
     return
   }
   if (action.kind === 'Projeto') {
-    const created = store.createProject({
-      name: action.text.trim(), kind: 'Produto novo', ownerId: entry.ownerId, startDate: today(), endDate: action.due,
-      partnerId: entry.partnerId, opportunityId: entry.id, description: entry.notes, scope: 'P&D',
-    })
-    if (created) {
-      ui.notify('success', 'Avaliação solicitada à Gestão')
-      done()
-    }
+    if (store.requestProjectEvaluation(entry.id, { title: action.text, deadline: action.due })) done()
     return
   }
   const at = action.kind === 'Reunião' ? `${action.start}:00.000Z` : `${action.kind === 'Ligação' ? today() : action.due}T09:00:00.000Z`
-  const textOf = action.kind === 'Ligação' ? `Ligação com ${entry.contact || store.partnerName(entry.partnerId)}` : action.text
+  const textOf = action.kind === 'Ligação' ? 'Ligação realizada' : action.text
   const created = store.addActivity(entry.id, {
     type: action.kind, text: textOf, at, details: action.kind === 'Reunião' ? action.details : undefined,
     assigneeId: action.kind === 'Tarefa' ? action.assigneeId : undefined,
   })
   if (!created || created === true) return
   const closeNow = action.kind === 'Ligação' || (action.kind === 'Visita' && action.hasMinutes)
-  if (closeNow) store.completeActivity(entry.id, created.id, { occurredOn: action.kind === 'Visita' && action.due <= today() ? action.due : today(), summary: action.minutes, participants: action.participants || undefined })
+  if (closeNow) store.completeActivity(entry.id, created.id, { occurredOn: action.kind === 'Visita' && action.due <= today() ? action.due : today(), summary: action.minutes })
   done()
 }
 
@@ -182,17 +163,12 @@ const actionRows = computed<ActionRow[]>(() => {
     when: activity.type === 'Reunião' ? fmtDateTime(activity.at) : fmtDate(activity.completedAt ?? activity.at),
     created: activity.registeredAt, status: activity.done ? 'Concluída' : activity.at.slice(0, 10) < today() ? 'Vencida' : 'Agendada',
   }))
-  for (const demand of demands.value) rows.push({
-    key: demand.id, type: 'Demanda', title: `${demand.id} · ${demand.description}`, when: `Entrega até ${fmtDate(demand.neededBy)}`, created: demand.createdAt, status: demand.status,
-    lines: [`${demand.quantity} un. · ${fmtCurrency(demand.estimatedCost ?? 0)}`, 'Enviada para Suprimentos'], open: () => ui.openRecord('demand', demand.id),
-  })
-  for (const change of changes.value) rows.push({
-    key: change.id, type: 'PAP', title: `${change.id} · ${change.title}`, when: `Prazo ${fmtDate(change.effectiveDate)}`, created: change.requestedAt, status: change.stage,
-    lines: ['Enviado para Engenharia'], open: () => router.push('/produtos/acoes'),
-  })
-  for (const project of projects.value) rows.push({
-    key: project.id, type: 'Projeto', title: `${project.id} · ${project.name}`, when: `Prazo ${fmtDate(project.endDate)}`, status: project.status,
-    lines: ['Avaliação solicitada à Gestão'], open: () => ui.openRecord('project', project.id),
+  /** Demanda, PAP e Projeto mostram só o código, o prazo e a situação do módulo dono. */
+  const owner: Record<string, string> = { demanda: 'Suprimentos', PAP: 'Engenharia', projeto: 'Gestão' }
+  for (const row of externalActions(store.state, [entry])) rows.push({
+    key: row.key, type: row.type, title: row.source, when: `${row.kind === 'demanda' ? 'Entrega até' : 'Prazo'} ${fmtDate(row.due)}`, status: row.status ?? row.situation,
+    lines: [`Enviado para ${owner[row.kind]}`],
+    open: row.kind === 'demanda' ? () => ui.openRecord('demand', row.key) : row.kind === 'PAP' ? () => router.push(`/revisoes/${row.key}`) : () => router.push('/projetos'),
   })
   return rows.sort((a, b) => Number(a.status === 'Concluída') - Number(b.status === 'Concluída') || (b.created ?? '').localeCompare(a.created ?? ''))
 })
@@ -237,7 +213,7 @@ const mcpOpen = ref(false)
     <article class="card item-hero opp-hero" data-tour="opp-header">
       <div class="item-head">
         <div class="item-head-main">
-          <span class="eyebrow">{{ opportunity.id }} · {{ tenantName(opportunity.tenantId) }}</span>
+          <span class="eyebrow">{{ opportunity.id }} · {{ companyName(companyOfRecord(opportunity)) }}</span>
           <h2>{{ store.partnerName(opportunity.partnerId) }}</h2>
           <input v-model="text.title" class="opp-title" :disabled="closed" aria-label="Título da oportunidade" @blur="saveTitle" @keydown.enter="($event.target as HTMLInputElement).blur()" />
           <p v-if="opportunity.directProposal" class="cell-sub">Criada diretamente em Propostas comerciais.</p>
@@ -248,7 +224,7 @@ const mcpOpen = ref(false)
         </div>
       </div>
 
-      <div v-if="opportunity.stage === 'Perdido'" class="notice danger">Perdida: {{ opportunity.lossReason }}</div>
+      <div v-if="opportunity.stage === 'Perdido'" class="notice danger">Motivo da perda: {{ opportunity.lossReason }}</div>
       <div v-if="opportunity.implementation" class="notice">Implantação iniciada em {{ fmtDate(opportunity.implementation.startedAt) }} com <b>{{ opportunity.implementation.responsibleName }}</b>. Primeiro marco: {{ opportunity.implementation.milestone }}.</div>
 
       <div class="stage-stepper" data-tour="opp-stages">
@@ -273,13 +249,13 @@ const mcpOpen = ref(false)
         </label>
         <label class="kpi"><span>Ticket</span><input :value="opportunity.value" type="number" min="0" :disabled="closed" @change="save({ value: Number(($event.target as HTMLInputElement).value) })" /></label>
         <label v-if="solutions" class="kpi"><span>MRR</span><input :value="opportunity.mrr ?? 0" type="number" min="0" :disabled="closed" @change="save({ mrr: Number(($event.target as HTMLInputElement).value) })" /></label>
-        <div class="kpi"><span>CAC</span><strong>{{ fmtCurrency(demandCost) }}</strong><small>{{ demands.length }} demanda(s)</small></div>
+        <div class="kpi"><span>CAC</span><strong>{{ fmtCurrency(cac.total) }}</strong><small>{{ cac.count }} demanda(s)</small></div>
         <label class="kpi" :class="{ danger: !closed && opportunity.expectedClose < today() }"><span>Previsão de fechamento</span><input :value="opportunity.expectedClose" type="date" :disabled="closed" @change="save({ expectedClose: ($event.target as HTMLInputElement).value })" /></label>
       </div>
 
       <div class="field" style="margin-top:12px">
         <label>Status</label>
-        <textarea v-model="text.status" rows="2" :disabled="closed"></textarea>
+        <textarea v-model="text.status" rows="2" :disabled="closed" placeholder="Descreva a situação atual da oportunidade"></textarea>
         <div class="filter-row"><button type="button" class="button small" :disabled="closed || text.status === (opportunity.statusNote || defaultStatus)" @click="save({ statusNote: text.status.trim() })">Salvar status</button></div>
       </div>
     </article>
@@ -294,7 +270,7 @@ const mcpOpen = ref(false)
           <div class="field"><label>Telefone</label><input :value="opportunity.phone || contact?.phone || partner?.phone || '—'" disabled /></div>
           <div class="field"><label>Vertical</label><input :value="partner?.vertical ?? opportunity.segment ?? '—'" disabled /></div>
           <div class="field"><label>Vendedor</label><input :value="store.userName(opportunity.ownerId)" disabled /></div>
-          <div class="field"><label>Empresa</label><input :value="tenantName(opportunity.tenantId)" disabled /></div>
+          <div class="field"><label>Empresa</label><input :value="companyName(companyOfRecord(opportunity))" disabled /></div>
           <div class="field">
             <label>Tipo</label>
             <select :value="opportunity.dealType ?? 'Venda'" :disabled="closed || solutions" @change="save({ dealType: ($event.target as HTMLSelectElement).value as OpportunityDeal })">
@@ -310,8 +286,8 @@ const mcpOpen = ref(false)
           </div>
         </div>
         <div class="form-grid" style="margin-top:12px">
-          <div class="field highlight"><label>Motivação</label><textarea v-model="text.notes" rows="4" :disabled="closed" placeholder="Por que o cliente quer comprar" @blur="save({ notes: text.notes.trim() })"></textarea></div>
-          <div class="field highlight"><label>Solução</label><textarea v-model="text.solution" rows="4" :disabled="closed" placeholder="O que vamos propor" @blur="save({ solution: text.solution.trim() })"></textarea></div>
+          <div class="field highlight"><label>Motivação</label><textarea v-model="text.notes" rows="4" :disabled="closed" placeholder="Motivo do cliente para esta oportunidade" @blur="save({ notes: text.notes.trim() })"></textarea></div>
+          <div class="field highlight"><label>Solução</label><textarea v-model="text.solution" rows="4" :disabled="closed" placeholder="Solução proposta para esta oportunidade" @blur="save({ solution: text.solution.trim() })"></textarea></div>
         </div>
         <p class="cell-sub">Motivação e solução gravam ao sair do campo.</p>
       </section>
@@ -354,7 +330,7 @@ const mcpOpen = ref(false)
             </tr>
           </tbody>
         </table>
-        <p v-if="!proposals.length" class="empty-note">Nenhuma proposta ainda.</p>
+        <p v-if="!proposals.length" class="empty-note">Nenhuma proposta registrada.</p>
       </section>
     </article>
 
@@ -386,9 +362,8 @@ const mcpOpen = ref(false)
             </template>
 
             <template v-else-if="action.kind === 'Demanda'">
-              <div class="field"><label>Tipo da demanda</label><select v-model="action.demandKind"><option>Produto</option><option>Serviço</option></select></div>
-              <div v-if="action.demandKind === 'Produto'" class="field"><label>Item</label><select v-model="action.itemId"><option value="">Escolha o item</option><option v-for="item in materials" :key="item.id" :value="item.id">{{ item.code }} · {{ item.name }}</option></select></div>
-              <div v-else class="field"><label>Serviço</label><select v-model="action.serviceId"><option value="">Escolha o serviço</option><option v-for="service in services" :key="service.id" :value="service.id">{{ service.code }} · {{ service.name }}</option></select></div>
+              <div class="field"><label>Tipo da demanda</label><select v-model="action.demandKind" @change="action.demandKey = ''"><option>Produto</option><option>Serviço</option></select></div>
+              <div class="field"><label>{{ action.demandKind }}</label><select v-model="action.demandKey"><option value="">Escolha do catálogo de venda</option><option v-for="option in demandOptions" :key="option.key" :value="option.key">{{ option.label }} · {{ fmtCurrency(option.price) }}</option></select></div>
               <div class="field"><label>Qtd.</label><input v-model.number="action.quantity" type="number" min="1" /></div>
               <div class="field"><label>Entrega até</label><input v-model="action.due" type="date" /></div>
             </template>
@@ -402,13 +377,11 @@ const mcpOpen = ref(false)
           <div v-if="action.kind === 'Reunião'" class="field"><label>Pauta</label><textarea v-model="action.details" rows="2"></textarea><small>A reunião entra na agenda Google de quem está logado, com o contato. Simulado.</small></div>
           <template v-if="action.kind === 'Visita'">
             <label class="check-option"><input v-model="action.hasMinutes" type="checkbox" /> Já tenho a ata da visita</label>
-            <template v-if="action.hasMinutes">
-              <div class="field"><label>Ata</label><textarea v-model="action.minutes" rows="3"></textarea></div>
-              <div class="field"><label>Participantes</label><input v-model="action.participants" placeholder="Quem esteve na visita" /></div>
-            </template>
+            <div v-if="action.hasMinutes" class="field"><label>Ata</label><textarea v-model="action.minutes" rows="3"></textarea><small>Ao menos 3 letras.</small></div>
           </template>
           <div v-if="action.kind === 'Ligação'" class="field"><label>Ata</label><textarea v-model="action.minutes" rows="3" placeholder="O que foi conversado"></textarea><small>A ligação entra concluída.</small></div>
-          <div v-if="action.kind === 'Demanda'" class="field"><label>Observação</label><input v-model="action.details" placeholder="Opcional" /><small>Vai para Suprimentos. O custo entra no CAC da oportunidade.</small></div>
+          <div v-if="action.kind === 'Demanda'" class="field"><label>Observação</label><input v-model="action.details" placeholder="Opcional" /><small>Vai para Suprimentos. Quantidade × preço de venda entra no CAC da oportunidade<template v-if="demandChoice"> ({{ fmtCurrency(demandChoice.price * (action.quantity || 0)) }})</template>.</small></div>
+          <p v-if="action.kind === 'Projeto'" class="cell-sub">Vira um pedido de avaliação para a Gestão. O projeto nasce em Projetos se a Gestão aprovar.</p>
           <div class="filter-row" style="justify-content:flex-end"><button type="submit" class="button small" :disabled="!actionReady">Registrar</button></div>
         </form>
 
@@ -423,7 +396,7 @@ const mcpOpen = ref(false)
             <button v-if="row.activity && !row.activity.done && !closed" type="button" class="button small" @click.stop="evidenceId = row.activity.id">Concluir</button>
           </div>
         </article>
-        <p v-if="!actionRows.length" class="empty-note">Nenhuma ação registrada.</p>
+        <p v-if="!actionRows.length" class="empty-note">Nenhuma ação programada.</p>
       </section>
     </article>
 
@@ -448,8 +421,9 @@ const mcpOpen = ref(false)
       </template>
     </BaseModal>
 
-    <BaseModal :open="losing.open" title="Perder oportunidade" :subtitle="`${opportunity.id} · as propostas em aberto são canceladas`" width="460px" @close="losing.open = false">
-      <div class="field"><label>Justificativa</label><textarea v-model="losing.reason" rows="3"></textarea></div>
+    <BaseModal :open="losing.open" title="Perder oportunidade" :subtitle="opportunity.id" width="460px" @close="losing.open = false">
+      <p>A oportunidade será marcada como perdida e as propostas em andamento serão canceladas.</p>
+      <div class="field"><label>Justificativa</label><textarea v-model="losing.reason" rows="3" placeholder="Por que a oportunidade foi perdida?"></textarea></div>
       <template #footer>
         <button class="button secondary" @click="losing.open = false">Cancelar</button>
         <button class="button danger" :disabled="!losing.reason.trim()" @click="lose">Confirmar perda</button>

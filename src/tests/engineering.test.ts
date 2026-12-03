@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { addDays, applyDueRevisions, approveFirstPiece, finishOperation, injectionSetup, reportProduction, today } from '../domain/engine'
 import {
-  activationIssues, catalogOf, classAttributes, createItem, ensureClassPath, itemFlags, missingAttributes, openBomVersion, removeClassAttribute, saveClassAttribute,
-  setBomLine, setItemAttributes, submitItem, toggleRevisionCheck, updateFiscal,
+  catalogOf, classAttributes, createItem, ensureClassPath, itemFlags, missingAttributes, openBomVersion, openItemRevision, publicationIssues, removeClassAttribute, saveClassAttribute,
+  setBomLine, setItemAttributes, updateFiscal,
 } from '../domain/catalog'
+import { publishProduct } from '../domain/productRecord'
 import {
   changeImpact, copyRoutingFrom, costBreakdown, createChange, moldMinutesPerPiece, moveChange, openChangeRevision, pushFiscal, receiveOmieFiscal, resolveFiscalConflict,
   revisionDiff, savePackaging, saveRevisionStep, saveTooling, toolLife,
 } from '../domain/engineering'
-import { releaseRevision } from '../domain/enterprise'
 import { createSeedState } from '../mocks/seed'
 
 const item = (state: ReturnType<typeof createSeedState>, id: string) => state.items.find(entry => entry.id === id)!
@@ -23,18 +23,16 @@ describe('atributos por classe', () => {
     expect(defs.find(def => def.key === 'Grau de proteção')!.inherited).toBe(false)
   })
 
-  it('atributo obrigatório sem valor impede a homologação e aparece como pendência', () => {
+  it('atributo obrigatório sem valor impede a publicação e aparece como pendência', () => {
     const state = createSeedState()
     const classId = ensureClassPath(state, ['Produtos acabados', 'Linha Hard', 'Cases'])
-    const draft = createItem(state, { name: 'Case Rugged novo', type: '04', unit: 'un', classId }, 'Eduardo')
+    const draft = createItem(state, { name: 'Case Rugged novo', type: '04', unit: 'un', classId, companyId: 'EMP-1' }, 'Eduardo')
     expect(missingAttributes(state, draft).length).toBeGreaterThan(0)
     expect(itemFlags(state, draft)).toContain('Atributos pendentes')
-    expect(() => submitItem(state, draft.id, 'Eduardo')).toThrow(/atributos obrigatórios/)
+    expect(publicationIssues(state, draft).some(issue => issue.startsWith('Atributo da família'))).toBe(true)
     setItemAttributes(state, draft.id, { Linha: 'Hard', 'Modelo de device': 'Tab X', Cor: 'Preto', 'Grau de proteção': 'IP67' }, 'Eduardo')
     expect(missingAttributes(state, draft)).toEqual([])
-    submitItem(state, draft.id, 'Eduardo')
-    expect(catalogOf(draft).lifecycle).toBe('Em homologação')
-    expect(activationIssues(state, draft).some(issue => issue.startsWith('Atributo obrigatório'))).toBe(false)
+    expect(publicationIssues(state, draft).some(issue => issue.startsWith('Atributo da família'))).toBe(false)
   })
 
   it('valida lista e número e recusa chave fora da classe', () => {
@@ -46,10 +44,12 @@ describe('atributos por classe', () => {
 
   it('eixo de grade é fixo na variante e atributo em uso não é removido', () => {
     const state = createSeedState()
+    openItemRevision(state, 'pa-a11-imp', 'Eduardo')
     expect(() => setItemAttributes(state, 'pa-a11-imp', { Cor: 'Azul petróleo' }, 'Eduardo')).toThrow(/eixo da grade/)
     const root = ensureClassPath(state, ['Produtos acabados'])
     expect(() => removeClassAttribute(state, root, 'Linha', 'Eduardo', 'Engenharia')).toThrow(/já têm valor/)
-    expect(() => saveClassAttribute(state, root, { label: 'Material', kind: 'Lista', options: ['ABS'], unit: '', required: false, variantAxis: false }, 'Eduardo', 'Engenharia')).toThrow(/duas opções/)
+    expect(() => saveClassAttribute(state, root, { label: 'Material', kind: 'Lista', options: [], unit: '', required: false, variantAxis: false }, 'Eduardo', 'Engenharia')).toThrow(/ao menos uma opção/)
+    expect(saveClassAttribute(state, root, { label: 'Material', kind: 'Lista', options: ['ABS'], unit: '', required: false, variantAxis: false }, 'Eduardo', 'Engenharia').options).toEqual(['ABS'])
     expect(() => saveClassAttribute(state, root, { label: 'Linha', kind: 'Texto', options: [], unit: '', required: false, variantAxis: false }, 'Eduardo', 'Engenharia')).toThrow(/Já existe/)
     expect(() => saveClassAttribute(state, root, { label: 'Lote piloto', kind: 'Texto', options: [], unit: '', required: false, variantAxis: false }, 'Ana', 'Comercial')).toThrow(/Engenharia e Gestor/)
   })
@@ -60,7 +60,8 @@ describe('ferramental e roteiro da versão', () => {
     const state = createSeedState()
     const mold = catalogOf(item(state, 'fe-m114')).tooling!
     expect(moldMinutesPerPiece(mold)).toBeCloseTo(55 / 2 / 60, 4)
-    const draft = openBomVersion(state, 'se-bump-a11', 'Teste', 'Eduardo')
+    openItemRevision(state, 'se-bump-a11', 'Eduardo')
+    const draft = state.productRevisions.find(entry => entry.itemId === 'se-bump-a11' && entry.status === 'Rascunho')!
     expect(() => saveRevisionStep(state, draft.id, { name: 'Injeção', resourceId: 'inj1', minutesPerUnit: 1, setupMinutes: 30, crew: 1, toolId: 'fe-m114', firstPiece: true, instructions: [] }, 'Eduardo')).toThrow(/não é compatível/)
     const step = saveRevisionStep(state, draft.id, { name: 'Injeção nova', resourceId: 'inj3', minutesPerUnit: 99, setupMinutes: 30, crew: 1, toolId: 'fe-m114', firstPiece: true, instructions: [] }, 'Eduardo')
     expect(step.minutesPerUnit).toBeCloseTo(moldMinutesPerPiece(mold), 4)
@@ -69,31 +70,42 @@ describe('ferramental e roteiro da versão', () => {
   it('valida os dados do molde e propaga cavidades para os roteiros vigentes', () => {
     const state = createSeedState()
     const base = { ...catalogOf(item(state, 'fe-m114')).tooling! }
+    expect(() => saveTooling(state, 'fe-m114', { ...base, activeCavities: 4 }, 'Diego', 'Manutenção')).toThrow(/revisão/)
+    openItemRevision(state, 'fe-m114', 'Eduardo', 'Engenharia')
     expect(() => saveTooling(state, 'fe-m114', { ...base, activeCavities: 5 }, 'Diego', 'Manutenção')).toThrow(/Cavidades ativas/)
     expect(() => saveTooling(state, 'fe-m114', { ...base, compatibleResourceIds: ['mont1'] }, 'Diego', 'Manutenção')).toThrow(/injetora/)
     expect(() => saveTooling(state, 'fe-m114', { ...base, activeCavities: 4 }, 'Ana', 'Comercial')).toThrow(/não altera/)
     saveTooling(state, 'fe-m114', { ...base, activeCavities: 4 }, 'Diego', 'Manutenção')
+    expect(item(state, 'se-bump-a11').routing!.find(step => step.toolId === 'fe-m114')!.minutesPerUnit).toBeCloseTo(55 / 2 / 60, 4)
+    publishProduct(state, 'fe-m114', 'Eduardo', 'Engenharia')
     expect(item(state, 'se-bump-a11').routing!.find(step => step.toolId === 'fe-m114')!.minutesPerUnit).toBeCloseTo(55 / 4 / 60, 4)
     expect(toolLife(state, item(state, 'fe-m114')).shots).toBe(64200)
   })
 
-  it('roteiro e estrutura mudam juntos na versão e só valem depois de liberados', () => {
+  it('roteiro e estrutura mudam juntos na revisão e só valem depois da publicação', () => {
     const state = createSeedState()
-    const draft = openBomVersion(state, 'pa-lite-ipad', 'Nova embalagem', 'Eduardo')
+    openItemRevision(state, 'pa-lite-ipad', 'Eduardo')
+    const draft = state.productRevisions.find(entry => entry.itemId === 'pa-lite-ipad' && entry.status === 'Rascunho')!
     setBomLine(state, draft.id, 'cp-paraf', 6, 'Eduardo')
     saveRevisionStep(state, draft.id, { name: 'Inspeção final', resourceId: 'mont2', minutesPerUnit: 0.5, setupMinutes: 0, crew: 1, firstPiece: false, instructions: ['Conferir giro'] }, 'Eduardo')
     expect(item(state, 'pa-lite-ipad').routing!.some(step => step.name === 'Inspeção final')).toBe(false)
     const diff = revisionDiff(state, draft)
     expect(diff.bom).toEqual([expect.objectContaining({ itemId: 'cp-paraf', kind: 'alterado' })])
     expect(diff.routing).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'Inspeção final', kind: 'novo' })]))
-    for (const check of draft.checklist) toggleRevisionCheck(state, draft.id, check.label)
-    releaseRevision(state, draft.id, 'Paulo')
+    const version = catalogOf(item(state, 'pa-lite-ipad')).publishedVersion
+    publishProduct(state, 'pa-lite-ipad', 'Eduardo')
     expect(item(state, 'pa-lite-ipad').routing!.some(step => step.name === 'Inspeção final')).toBe(true)
+    expect(draft.status).toBe('Liberada')
+    const entry = catalogOf(item(state, 'pa-lite-ipad')).history[0]
+    expect(entry.version).toBe(version + 1)
+    expect(entry.events.map(event => event.label)).toEqual(expect.arrayContaining(['Estrutura', 'Roteiro de produção']))
   })
 
   it('copia o roteiro de outro item para o rascunho', () => {
     const state = createSeedState()
-    const draft = openBomVersion(state, 'pa-a11-imp', 'Copiar', 'Eduardo')
+    openItemRevision(state, 'pa-a11-imp', 'Eduardo')
+    const draft = state.productRevisions.find(entry => entry.itemId === 'pa-a11-imp' && entry.status === 'Rascunho')!
+    expect(() => openBomVersion(state, 'pa-a11-imp', 'Outra', 'Eduardo')).toThrow(/rascunho/)
     const steps = copyRoutingFrom(state, draft.id, 'pa-s9-min', 'Eduardo')
     expect(steps.map(step => step.name)).toContain('Vedação IP65')
     expect(() => copyRoutingFrom(state, draft.id, 'pa-a11-imp', 'Eduardo')).toThrow(/outro item/)
@@ -118,26 +130,29 @@ describe('embalagem logística', () => {
   it('exige unidade com 1, níveis crescentes e múltiplos inteiros', () => {
     const state = createSeedState()
     const level = (name: 'Unidade' | 'Caixa' | 'Palete', units: number) => ({ level: name, units, weightKg: 1, lengthCm: 1, widthCm: 1, heightCm: 1 })
+    openItemRevision(state, 'pa-lite-ipad', 'Eduardo')
     expect(() => savePackaging(state, 'pa-lite-ipad', [level('Unidade', 2)], 'Carlos')).toThrow(/exatamente 1/)
     expect(() => savePackaging(state, 'pa-lite-ipad', [level('Unidade', 1), level('Caixa', 8), level('Palete', 100)], 'Carlos')).toThrow(/número inteiro/)
     expect(() => savePackaging(state, 'pa-lite-ipad', [level('Caixa', 8), level('Palete', 8)], 'Carlos')).toThrow(/mais unidades/)
     savePackaging(state, 'pa-lite-ipad', [level('Unidade', 1), level('Caixa', 8), level('Palete', 320)], 'Carlos')
-    expect(catalogOf(item(state, 'pa-lite-ipad')).packaging!.map(entry => entry.units)).toEqual([1, 8, 320])
+    expect(catalogOf(item(state, 'pa-lite-ipad').draft!).packaging!.map(entry => entry.units)).toEqual([1, 8, 320])
   })
 })
 
 describe('mudança de engenharia', () => {
-  it('mostra o impacto e libera as versões vinculadas na data de efetividade', () => {
+  it('mostra o impacto e publica as revisões vinculadas na implementação', () => {
     const state = createSeedState()
     const change = state.engineeringChanges.find(entry => entry.id === 'ECO-0001')!
     change.effectiveDate = addDays(today(), 10)
     const [impact] = changeImpact(state, change)
     expect(impact.draft?.changeId).toBe('ECO-0001')
-    expect(() => moveChange(state, change.id, 'Aprovada', '', 'Paulo', 'PCP')).toThrow(/técnica/)
-    moveChange(state, change.id, 'Aprovada', '', 'Eduardo', 'Engenharia')
-    expect(() => moveChange(state, change.id, 'Implementada', '', 'Eduardo', 'Engenharia')).toThrow(/checklist/)
-    for (const check of impact.draft!.checklist.filter(entry => !entry.done)) toggleRevisionCheck(state, impact.draft!.id, check.label)
+    expect(change.stage).toBe('Em análise')
+    expect(() => moveChange(state, change.id, 'Implementada', '', 'Camila', 'Comercial')).toThrow(/conduz/)
+    const version = catalogOf(item(state, 'pa-a11-ext')).publishedVersion
     moveChange(state, change.id, 'Implementada', '', 'Eduardo', 'Engenharia')
+    expect(item(state, 'pa-a11-ext').draft).toBeUndefined()
+    expect(catalogOf(item(state, 'pa-a11-ext')).publishedVersion).toBe(version + 1)
+    expect(catalogOf(item(state, 'pa-a11-ext')).history[0].events).toEqual(expect.arrayContaining([{ label: 'Origem da revisão', before: '—', after: 'ECO-0001' }]))
     expect(impact.draft!.status).toBe('Liberada')
     expect(impact.draft!.validFrom).toBe(change.effectiveDate)
     expect(item(state, 'pa-a11-ext').routing!.some(step => step.name === 'Vedação portuária')).toBe(false)
@@ -145,17 +160,20 @@ describe('mudança de engenharia', () => {
     expect(item(state, 'pa-a11-ext').routing!.some(step => step.name === 'Vedação portuária')).toBe(true)
   })
 
-  it('aprovação exige versão em rascunho de cada item e recusa precisa de motivo', () => {
+  it('implementar exige a revisão de cada produto; recusar exige motivo e descarta as revisões', () => {
     const state = createSeedState()
     const change = createChange(state, { title: 'Trocar parafuso da Mesa Lite', reason: 'Parafuso M2 espana na base de policarbonato', priority: 'Normal', itemIds: ['pa-lite-ipad'], disposition: 'Usar até acabar', effectiveDate: today() }, 'Camila')
     expect(change.id).toMatch(/^ECO-\d{4}$/)
+    expect(() => openChangeRevision(state, change.id, 'pa-lite-ipad', 'Eduardo', 'Engenharia')).toThrow(/em análise/)
     moveChange(state, change.id, 'Em análise', '', 'Eduardo', 'Engenharia')
-    expect(() => moveChange(state, change.id, 'Aprovada', '', 'Eduardo', 'Engenharia')).toThrow(/Abra a versão/)
-    const revision = openChangeRevision(state, change.id, 'pa-lite-ipad', 'Eduardo', 'Engenharia')
-    expect(revision.changeId).toBe(change.id)
+    expect(() => moveChange(state, change.id, 'Implementada', '', 'Eduardo', 'Engenharia')).toThrow(/Abra a revisão/)
+    const draft = openChangeRevision(state, change.id, 'pa-lite-ipad', 'Eduardo', 'Engenharia')
+    expect(catalogOf(draft).revisionOrigin).toEqual({ kind: 'ECO', id: change.id })
+    expect(() => moveChange(state, change.id, 'Implementada', '', 'Eduardo', 'Engenharia')).toThrow('Nenhuma alteração identificada em relação à versão publicada.')
     expect(() => moveChange(state, change.id, 'Recusada', '', 'Eduardo', 'Engenharia')).toThrow(/por que/)
-    moveChange(state, change.id, 'Aprovada', '', 'Eduardo', 'Engenharia')
-    expect(change.approvedBy).toBe('Eduardo')
+    moveChange(state, change.id, 'Recusada', 'O fornecedor trocou o parafuso', 'Eduardo', 'Engenharia')
+    expect(item(state, 'pa-lite-ipad').draft).toBeUndefined()
+    expect(state.productRevisions.some(entry => entry.itemId === 'pa-lite-ipad' && entry.status === 'Rascunho')).toBe(false)
   })
 })
 
@@ -163,10 +181,12 @@ describe('fiscal em mão dupla com o Omie', () => {
   it('edição local fica pendente de envio e o envio sincroniza', () => {
     const state = createSeedState()
     const cable = catalogOf(item(state, 'cp-cabo'))
+    openItemRevision(state, 'cp-cabo', 'Eduardo', 'Engenharia')
     updateFiscal(state, 'cp-cabo', { ncm: cable.ncm, cest: cable.cest, origin: '2', gtinTax: cable.gtinTax, exTipi: cable.exTipi }, 'Patrícia', 'Financeiro')
-    expect(cable.fiscalSync?.status).toBe('Enviar ao Omie')
+    publishProduct(state, 'cp-cabo', 'Eduardo', 'Engenharia')
+    expect(catalogOf(item(state, 'cp-cabo')).fiscalSync?.status).toBe('Enviar ao Omie')
     pushFiscal(state, 'cp-cabo', 'Patrícia', 'Financeiro')
-    expect(cable.fiscalSync?.status).toBe('Sincronizado')
+    expect(catalogOf(item(state, 'cp-cabo')).fiscalSync?.status).toBe('Sincronizado')
   })
 
   it('mudança no Omie sem pendência local é aplicada com auditoria', () => {

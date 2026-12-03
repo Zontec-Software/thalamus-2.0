@@ -16,6 +16,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { Ban, CheckCircle2, ChevronRight, FileText, Pencil, Plus, Trash2, XCircle } from 'lucide-vue-next'
 import BaseModal from '../../components/BaseModal.vue'
 import CrumbBack from '../../components/CrumbBack.vue'
+import KitExplosionPreview from '../../components/KitExplosionPreview.vue'
 import RecordTimeline from '../../components/records/RecordTimeline.vue'
 import StatusBadge from '../../components/StatusBadge.vue'
 import { sellable } from '../../domain/catalog'
@@ -32,7 +33,7 @@ const store = useErpStore()
 const ui = useUiStore()
 const route = useRoute()
 const router = useRouter()
-const { tenantName } = useCrmScope()
+const { companyName, companyOfRecord } = useCrmScope()
 
 const proposal = computed(() => store.state.proposals.find(entry => entry.id === route.params.id))
 const opportunity = computed(() => store.state.opportunities.find(entry => entry.id === proposal.value?.opportunityId))
@@ -40,7 +41,8 @@ const order = computed(() => store.state.salesOrders.find(entry => entry.id === 
 const stage = computed<SalesStage>(() => proposal.value ? proposalSalesStage(store.state, proposal.value) : 'Rascunho')
 const stepIndex = computed(() => SALES_PIPELINE.indexOf(stage.value))
 const ended = computed(() => ['Cancelada', 'Recusada', 'Vencida'].includes(stage.value))
-const adjustable = computed(() => !ended.value)
+/** Resumo, personalização e transporte seguem editáveis até o cancelamento. */
+const adjustable = computed(() => stage.value !== 'Cancelada')
 const editable = computed(() => !!proposal.value && itemsEditable(store.state, proposal.value))
 const versions = computed(() => store.state.proposals.filter(entry => proposal.value && (entry.rootId ?? entry.id) === proposalNumber(proposal.value)).sort((a, b) => (b.version ?? 1) - (a.version ?? 1)))
 const newest = computed(() => versions.value[0])
@@ -57,7 +59,12 @@ const patternOf = (id?: string) => patterns.value.find(entry => entry.id === id)
 function move(target: SalesStage) {
   if (!proposal.value || stepIndex.value < 0 || target === stage.value) return
   if (SALES_PIPELINE.indexOf(target) < stepIndex.value) Object.assign(returning, { open: true, from: stage.value, to: target, reason: '' })
+  else if (target === 'Aprovada') accepting.open = true
   else store.moveSalesStage(proposal.value.id, target)
+}
+const accepting = reactive({ open: false })
+function confirmAccept() {
+  if (proposal.value && store.moveSalesStage(proposal.value.id, 'Aprovada')) accepting.open = false
 }
 const returning = reactive({ open: false, from: '' as SalesStage, to: '' as SalesStage, reason: '' })
 function confirmReturn() {
@@ -136,7 +143,7 @@ watch(() => route.params.id, () => { editing.open = false })
     <article class="card item-hero" data-tour="prop-header">
       <div class="item-head">
         <div class="item-head-main">
-          <span class="eyebrow">{{ proposalNumber(proposal) }} · versão {{ proposal.version ?? 1 }} · {{ tenantName(opportunity?.tenantId) }}</span>
+          <span class="eyebrow">{{ proposalNumber(proposal) }} · versão {{ proposal.version ?? 1 }} · {{ companyName(companyOfRecord({ companyId: proposal.companyId ?? opportunity?.companyId })) }}</span>
           <h2>{{ store.partnerName(proposal.partnerId) }}</h2>
           <div class="head-links">
             <span v-if="opportunity?.directProposal">Criada diretamente em Propostas comerciais</span>
@@ -185,7 +192,7 @@ watch(() => route.params.id, () => { editing.open = false })
       <section class="person-section">
         <div class="filter-row" style="justify-content:space-between">
           <h3 style="margin:0">Itens da proposta</h3>
-          <button v-if="editable" class="button secondary small" @click="openEdit"><Pencil :size="13" /> Editar</button>
+          <button v-if="editable" class="button secondary small" @click="openEdit"><Pencil :size="13" /> Editar itens</button>
         </div>
         <table class="dense" style="margin-top:10px">
           <thead><tr><th>Código</th><th>Produto</th><th>Qtd.</th><th>Preço unitário</th><th>Personalização</th></tr></thead>
@@ -218,8 +225,9 @@ watch(() => route.params.id, () => { editing.open = false })
             </tr>
           </tbody>
         </table>
-        <p v-if="!proposal.lines.length" class="empty-note">Nenhum item na proposta. Use Editar para adicionar.</p>
+        <p v-if="!proposal.lines.length" class="empty-note">Nenhum item na proposta. Use Editar itens para adicionar.</p>
         <p class="cell-sub" style="text-align:right; margin-top:8px">Total <b>{{ fmtCurrency(proposalTotal(proposal)) }}</b><template v-if="proposal.discount"> · desconto de {{ proposal.discount }}%</template></p>
+        <KitExplosionPreview :proposal-id="proposal.id" />
       </section>
     </article>
 
@@ -259,7 +267,7 @@ watch(() => route.params.id, () => { editing.open = false })
       </section>
     </article>
 
-    <BaseModal :open="editing.open" title="Editar itens" :subtitle="`Salvar gera a versão ${(newest?.version ?? 1) + 1}, enviada de novo ao cliente`" width="720px" @close="editing.open = false">
+    <BaseModal :open="editing.open" title="Editar itens da proposta" :subtitle="`Salvar as alterações gera uma nova versão da proposta (versão ${(newest?.version ?? 1) + 1}), que volta para a etapa Enviada`" width="720px" @close="editing.open = false">
       <datalist id="proposal-edit-products"><option v-for="choice in choices" :key="choice.label" :value="choice.label" /></datalist>
       <table class="dense">
         <thead><tr><th>Produto</th><th style="width:110px">Qtd.</th><th style="width:140px">Preço</th><th style="width:40px"></th></tr></thead>
@@ -279,6 +287,13 @@ watch(() => route.params.id, () => { editing.open = false })
       <template #footer>
         <button class="button secondary" @click="editing.open = false">Cancelar</button>
         <button class="button" :disabled="!editReady" @click="saveEdit">Salvar alterações</button>
+      </template>
+    </BaseModal>
+
+    <BaseModal :open="accepting.open" title="Aceitar proposta" subtitle="Ao aceitar, o pedido de venda é criado e segue para análise. Confirme que o cliente aceitou." width="460px" @close="accepting.open = false">
+      <template #footer>
+        <button class="button secondary" @click="accepting.open = false">Cancelar</button>
+        <button class="button" @click="confirmAccept">Confirmar aceite</button>
       </template>
     </BaseModal>
 

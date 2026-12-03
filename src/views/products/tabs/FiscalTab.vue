@@ -1,12 +1,11 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
-import { NCM_TABLE, catalogOf, gtinNcmConflict, isLocked, ncmInfo } from '../../../domain/catalog'
+import { computed, reactive, watch } from 'vue'
+import { FISCAL_ORIGINS, NCM_TABLE, catalogOf, gtinNcmConflict, ncmInfo } from '../../../domain/catalog'
 import { COMPANY_UF, UFS, currentReform, spedEligible, spedRegisters, suggestTaxes } from '../../../domain/catalogExtensions'
 import { today } from '../../../domain/engine'
 import { useErpStore } from '../../../stores/erp'
 import { useUiStore } from '../../../stores/ui'
 import type { FiscalOperation, Item } from '../../../types/domain'
-import KeyChangeModal from '../KeyChangeModal.vue'
 import PermHint from '../PermHint.vue'
 import FiscalSyncSection from '../sections/FiscalSyncSection.vue'
 import { readOnly } from '../shared'
@@ -19,9 +18,7 @@ const form = reactive({ ncm: '', exTipi: '', cest: '', origin: '0', gtinTax: '' 
 const benefit = reactive({ uf: COMPANY_UF, kind: '', legalBasis: '', validTo: '' })
 const reform = reactive({ cClassTrib: '', ibsReduction: 0, cbsReduction: 0, validFrom: todayIso })
 const disabled = computed(() => readOnly(props.item, ui.role, 'fiscal'))
-const locked = computed(() => isLocked(props.item))
 const info = computed(() => ncmInfo(form.ncm))
-const askNcm = ref(false)
 const catalog = computed(() => catalogOf(props.item))
 const service = computed(() => catalog.value.nature === 'Serviço')
 const conflict = computed(() => gtinNcmConflict(props.item))
@@ -53,20 +50,19 @@ const br = (date?: string) => date ? date.split('-').reverse().join('/') : '—'
 
 <template>
   <PermHint :item="item" layer="fiscal" />
-  <FiscalSyncSection v-if="catalog.lifecycle !== 'Em criação'" :item="item" />
-  <p v-if="!service && !catalog.ncm && locked" class="notice warning">Produto ativo sem NCM: o envio ao Omie falha até o fiscal completar. Como o produto já está ativo, o NCM entra por exceção.</p>
-  <p v-if="conflict" class="notice warning">GTIN × NCM: o CCG registra o EAN {{ catalog.gtin }} com NCM {{ conflict }}. A NF-e é rejeitada quando os dois não batem. Corrija o NCM (por exceção) ou o EAN.</p>
+  <FiscalSyncSection v-if="catalog.publishedVersion > 0" :item="item" />
+  <p v-if="!service && !catalog.ncm && catalog.lifecycle === 'Ativo'" class="notice warning">Produto ativo sem NCM: o envio ao Omie falha. Abra uma revisão, informe o NCM e publique.</p>
+  <p v-if="conflict" class="notice warning">GTIN × NCM: o CCG registra o EAN {{ catalog.gtin }} com NCM {{ conflict }}. A NF-e é rejeitada quando os dois não batem. Corrija o NCM ou o EAN na revisão.</p>
   <fieldset class="layer" :disabled="disabled">
     <div class="form-grid">
       <div v-if="!service" class="field"><label>NCM</label>
-        <select v-model="form.ncm" :disabled="locked"><option value="">Sem NCM</option><option v-for="entry in NCM_TABLE" :key="entry.code" :value="entry.code">{{ entry.code }} · {{ entry.name }}</option></select>
-        <small v-if="locked">Congelado depois da ativação. <button class="button ghost small" type="button" @click="askNcm = true">Solicitar exceção</button></small>
-        <small v-else>{{ info?.st ? 'Sujeito a substituição tributária: CEST obrigatório.' : 'Validado contra a tabela oficial.' }}</small>
+        <select v-model="form.ncm"><option value="">Sem NCM</option><option v-for="entry in NCM_TABLE" :key="entry.code" :value="entry.code">{{ entry.code }} · {{ entry.name }}</option></select>
+        <small>{{ info?.st ? 'Sujeito a substituição tributária: CEST obrigatório.' : 'Validado contra a tabela oficial.' }}</small>
       </div>
       <div v-if="!service" class="field"><label>Ex-TIPI</label><input v-model="form.exTipi" inputmode="numeric" maxlength="3" placeholder="Só se houver exceção" /><small>Exceção da TIPI que muda a alíquota de IPI do NCM.</small></div>
       <div v-if="!service" class="field"><label>CEST</label><input v-model="form.cest" :placeholder="info?.cest || 'Só quando houver ST'" /></div>
       <div v-if="!service" class="field"><label>Origem</label>
-        <select v-model="form.origin"><option value="0">0 · Nacional</option><option value="1">1 · Estrangeira, importação direta</option><option value="2">2 · Estrangeira, mercado interno</option></select>
+        <select v-model="form.origin"><option v-for="entry in FISCAL_ORIGINS" :key="entry.code" :value="entry.code">{{ entry.code }} · {{ entry.label }}</option></select>
       </div>
       <div v-if="!service" class="field"><label>GTIN tributável</label><input v-model="form.gtinTax" inputmode="numeric" /><small>Preencha só se for diferente do EAN principal.</small></div>
       <div class="field"><label>cClassTrib vigente</label><input :value="catalog.cClassTrib" disabled /><small>Vem da camada da reforma abaixo, pela vigência.</small></div>
@@ -144,7 +140,6 @@ const br = (date?: string) => date ? date.split('-').reverse().join('/') : '—'
 
   <h3 class="drawer-title">SPED · registros do produto</h3>
   <pre v-if="sped" class="code-block">{{ sped.lines.join('\n') }}</pre>
-  <p v-else class="empty-note">Em criação, homologação e kit virtual não entram no Bloco 0 do SPED.</p>
+  <p v-else class="empty-note">Produto nunca publicado e kit virtual não entram no Bloco 0 do SPED.</p>
   <p v-if="sped?.issues.length" class="notice warning">{{ sped.issues.join(' · ') }}</p>
-  <KeyChangeModal :open="askNcm" :item="item" field="ncm" @close="askNcm = false" />
 </template>

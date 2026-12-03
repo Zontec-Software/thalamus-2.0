@@ -2,8 +2,8 @@
 import { computed, ref } from 'vue'
 import { GitBranch, Pencil } from 'lucide-vue-next'
 import StatusBadge from '../../components/StatusBadge.vue'
-import { changeImpact } from '../../domain/engineering'
-import { isTooling } from '../../domain/catalog'
+import { changeImpact, changeRevisionOf } from '../../domain/engineering'
+import { catalogOf } from '../../domain/catalog'
 import { useErpStore } from '../../stores/erp'
 import type { ChangeStage, EngineeringChange } from '../../types/domain'
 import { fmtCurrency, fmtDateTime, fmtNumber } from '../../utils/format'
@@ -21,14 +21,23 @@ interface StageAction { to: ChangeStage; label: string; secondary?: boolean }
 const actions = computed<StageAction[]>(() => {
   switch (props.change.stage) {
     case 'Solicitada': return [{ to: 'Em análise', label: 'Iniciar análise' }]
-    case 'Em análise': return [{ to: 'Aprovada', label: 'Aprovar' }, { to: 'Solicitada', label: 'Devolver', secondary: true }]
-    case 'Aprovada': return [{ to: 'Implementada', label: 'Implementar e liberar versões' }, { to: 'Em análise', label: 'Voltar para análise', secondary: true }]
+    case 'Em análise': return [{ to: 'Implementada', label: 'Implementar e publicar' }, { to: 'Solicitada', label: 'Devolver', secondary: true }]
     default: return []
   }
 })
-const draftOf = (itemId: string) => store.state.productRevisions.find(entry => entry.itemId === itemId && entry.status === 'Rascunho')
-const releasedOf = (itemId: string) => store.state.productRevisions.find(entry => entry.itemId === itemId && entry.changeId === props.change.id && entry.status !== 'Rascunho')
-const STAGE_TONE: Record<ChangeStage, string> = { Solicitada: 'neutral', 'Em análise': 'info', Aprovada: 'warning', Implementada: 'success', Recusada: 'danger' }
+const revisionOf = (itemId: string) => changeRevisionOf(store.state, props.change, itemId)
+/** Revisão do mesmo produto aberta por outra origem: a mudança não a toma. */
+const otherOrigin = (itemId: string) => {
+  const item = store.state.items.find(entry => entry.id === itemId)
+  const target = item?.draft ?? (item && catalogOf(item).lifecycle === 'Em criação ou revisão' ? item : undefined)
+  const origin = target ? catalogOf(target).revisionOrigin : undefined
+  return origin && !(origin.kind === 'ECO' && origin.id === props.change.id) ? origin.id : undefined
+}
+const publishedIn = (itemId: string) => {
+  const item = store.state.items.find(entry => entry.id === itemId)
+  return item ? catalogOf(item).history.find(entry => entry.events.some(event => event.after.includes(props.change.id)))?.version : undefined
+}
+const STAGE_TONE: Record<ChangeStage, string> = { Solicitada: 'neutral', 'Em análise': 'info', Implementada: 'success', Recusada: 'danger' }
 </script>
 
 <template>
@@ -38,7 +47,8 @@ const STAGE_TONE: Record<ChangeStage, string> = { Solicitada: 'neutral', 'Em an�
         <span class="eyebrow">{{ change.id }} · {{ change.priority }}</span>
         <h3 style="margin:2px 0 4px">{{ change.title }}</h3>
         <p>{{ change.reason }}</p>
-        <p v-if="change.opportunityId" class="cell-sub">Ligada à oportunidade {{ change.opportunityId }}.</p>
+        <p v-if="change.papId" class="cell-sub">Aberta pelo pedido <RouterLink :to="`/revisoes/${change.papId}`">{{ change.papId }}</RouterLink><template v-if="change.opportunityId"> da oportunidade {{ change.opportunityId }}</template>.</p>
+        <p v-else-if="change.opportunityId" class="cell-sub">Ligada à oportunidade {{ change.opportunityId }}.</p>
       </div>
       <StatusBadge :value="change.stage" :tone="STAGE_TONE[change.stage]" />
     </div>
@@ -46,12 +56,11 @@ const STAGE_TONE: Record<ChangeStage, string> = { Solicitada: 'neutral', 'Em an�
       <span>Pedida por <b>{{ change.requestedBy }}</b> em {{ fmtDateTime(change.requestedAt) }}</span>
       <span>Estoque atual: <b>{{ change.disposition }}</b></span>
       <span>Efetiva em <b>{{ change.effectiveDate.split('-').reverse().join('/') }}</b></span>
-      <span v-if="change.approvedBy">Aprovada por <b>{{ change.approvedBy }}</b></span>
     </div>
 
     <h4 class="drawer-title">Impacto hoje</h4>
     <table class="dense">
-      <thead><tr><th>Produto</th><th>Saldo</th><th>OPs abertas</th><th>Pedidos</th><th>Compras</th><th>Usado em</th><th>Versão</th></tr></thead>
+      <thead><tr><th>Produto</th><th>Saldo</th><th>OPs abertas</th><th>Pedidos</th><th>Compras</th><th>Usado em</th><th>Revisão</th></tr></thead>
       <tbody>
         <tr v-for="row in impact" :key="row.item.id">
           <td><RouterLink :to="`/produtos/item/${row.item.id}?aba=manufatura`" class="cell-main code">{{ row.item.code }}</RouterLink><span class="cell-sub">{{ row.item.name }}</span></td>
@@ -61,17 +70,16 @@ const STAGE_TONE: Record<ChangeStage, string> = { Solicitada: 'neutral', 'Em an�
           <td>{{ row.openPurchases.length }}</td>
           <td>{{ row.parents.length }}<span v-if="row.parents.length" class="cell-sub">{{ row.parents.slice(0, 3).map(parent => parent.code).join(', ') }}</span></td>
           <td>
-            <template v-if="releasedOf(row.item.id)"><span class="status success">{{ releasedOf(row.item.id)!.code }} liberada</span></template>
-            <template v-else-if="isTooling(row.item)"><RouterLink :to="`/produtos/item/${row.item.id}?aba=ferramental`" class="cell-sub">ajustar no ferramental</RouterLink></template>
-            <template v-else-if="draftOf(row.item.id)?.changeId === change.id"><RouterLink :to="`/produtos/item/${row.item.id}?aba=manufatura`" class="status warning">{{ draftOf(row.item.id)!.code }} em rascunho</RouterLink></template>
-            <template v-else-if="draftOf(row.item.id)"><span class="cell-sub">rascunho {{ draftOf(row.item.id)!.code }} de {{ draftOf(row.item.id)!.changeId ?? 'outra alteração' }}</span><button v-if="!draftOf(row.item.id)!.changeId && !closed" class="button ghost small" @click="store.openChangeRevision(change.id, row.item.id)">Vincular</button></template>
-            <button v-else-if="!closed && change.stage !== 'Solicitada'" class="button secondary small" @click="store.openChangeRevision(change.id, row.item.id)"><GitBranch :size="12" /> Abrir versão</button>
+            <template v-if="change.stage === 'Implementada' && publishedIn(row.item.id)"><span class="status success">publicada v{{ publishedIn(row.item.id) }}</span></template>
+            <RouterLink v-else-if="revisionOf(row.item.id)" :to="`/produtos/item/${row.item.id}`" class="status warning">revisão aberta</RouterLink>
+            <template v-else-if="otherOrigin(row.item.id)"><span class="cell-sub">revisão de {{ otherOrigin(row.item.id) }}</span><button v-if="!closed && change.stage === 'Em análise' && !otherOrigin(row.item.id)!.startsWith('ECO')" class="button ghost small" @click="store.openChangeRevision(change.id, row.item.id)">Vincular</button></template>
+            <button v-else-if="!closed && change.stage === 'Em análise'" class="button secondary small" @click="store.openChangeRevision(change.id, row.item.id)"><GitBranch :size="12" /> Abrir revisão</button>
             <span v-else class="cell-sub">—</span>
           </td>
         </tr>
       </tbody>
     </table>
-    <p class="cell-sub">Na aprovação, cada produto com estrutura precisa da sua versão em rascunho. Ao implementar, todas são liberadas juntas na data de efetividade.</p>
+    <p class="cell-sub">Em análise, cada produto do escopo ganha a sua revisão do cadastro inteiro (com estrutura e roteiro, quando o tipo tem). Ao implementar, todas são publicadas juntas, cada uma na sua próxima versão. Recusar descarta as revisões abertas pela mudança.</p>
 
     <div v-if="!closed" class="filter-row" style="margin-top:10px">
       <button v-for="action in actions" :key="action.to" class="button small" :class="{ secondary: action.secondary }" @click="store.moveChange(change.id, action.to, '')">{{ action.label }}</button>

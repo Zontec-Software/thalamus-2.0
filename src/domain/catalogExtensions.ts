@@ -2,11 +2,11 @@ import type { ErpState } from './engine'
 import { addDays, DomainError, getItem, lineNeed, log, nextId, now, today } from './engine'
 import { assertResourceChoice } from './resources'
 import {
-  assertGtin, canEdit, catalogOf, commit, createItem, currentPrice, editable, editorsLabel, findItem, hasRouting, isKitVirtual, needsGtin, needsStructure, sellable, track,
+  assertGtin, canEdit, catalogOf, commit, createItem, currentPrice, editable, editorsLabel, editTarget, findItem, hasRouting, isBlockLocked, isKitVirtual, needsGtin, needsStructure, sellable, track,
   type Change,
 } from './catalog'
 import type {
-  Barcode, BarcodeKind, FiscalOperation, FiscalRule, Item, ItemMedia, ItemModel, MediaKind, PriceTable, Role,
+  Barcode, BarcodeKind, FiscalOperation, FiscalRule, Item, ItemMedia, ItemModel, MediaKind, PriceTable, Role, SalesOrderLine,
 } from '../types/domain'
 
 const round2 = (value: number) => Math.round(value * 100) / 100
@@ -35,14 +35,9 @@ function syncMainBarcode(item: Item, changes: Change[]) {
   catalog.gtin = main
 }
 
-function commercialEdit(item: Item) {
-  const catalog = catalogOf(item)
-  if (catalog.lifecycle === 'Em homologação') delete catalog.approvals.comercial
-}
-
 /** Próximo EAN-13 livre dentro do prefixo da empresa. */
 export function nextBarcode(state: ErpState) {
-  const used = state.items.flatMap(item => item.catalog?.barcodes ?? []).map(entry => entry.code)
+  const used = state.items.flatMap(item => [...item.catalog?.barcodes ?? [], ...item.draft?.catalog?.barcodes ?? []]).map(entry => entry.code)
     .filter(code => code.length === 13 && code.startsWith(COMPANY_PREFIX))
     .map(code => Number(code.slice(COMPANY_PREFIX.length, 12)))
   const sequence = Math.max(0, ...used) + 1
@@ -52,7 +47,7 @@ export function nextBarcode(state: ErpState) {
 }
 
 export function addBarcode(state: ErpState, itemId: string, input: Barcode, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
+  const item = editTarget(state, itemId)
   const catalog = editable(item, role, 'comercial')
   const code = input.code.replace(/\D/g, '')
   if (code.length !== BARCODE_LENGTH[input.kind]) throw new DomainError(`${input.kind} tem ${BARCODE_LENGTH[input.kind]} dígitos`)
@@ -64,35 +59,32 @@ export function addBarcode(state: ErpState, itemId: string, input: Barcode, acto
   catalog.barcodes.push({ code, kind: input.kind, unit: input.unit, main })
   const changes: Change[] = [{ field: 'Código de barras', from: '', to: `${input.kind} ${code} · ${input.unit}${main ? ' · principal' : ''}` }]
   syncMainBarcode(item, changes)
-  commercialEdit(item)
   commit(catalog, actor, changes)
 }
 
 export function removeBarcode(state: ErpState, itemId: string, code: string, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
+  const item = editTarget(state, itemId)
   const catalog = editable(item, role, 'comercial')
   const target = catalog.barcodes.find(entry => entry.code === code)
   if (!target) throw new DomainError('Código não encontrado no item')
-  if (target.main && catalog.barcodes.length === 1 && catalog.lifecycle === 'Ativo' && needsGtin(item)) {
+  if (target.main && catalog.barcodes.length === 1 && catalog.publishedVersion > 0 && needsGtin(item)) {
     throw new DomainError('Produto ativo precisa de um EAN principal. Cadastre outro antes de remover este')
   }
   catalog.barcodes = catalog.barcodes.filter(entry => entry.code !== code)
   if (target.main && catalog.barcodes.length) catalog.barcodes[0].main = true
   const changes: Change[] = [{ field: 'Código de barras', from: `${target.kind} ${target.code} · ${target.unit}`, to: '' }]
   syncMainBarcode(item, changes)
-  commercialEdit(item)
   commit(catalog, actor, changes)
 }
 
 export function setMainBarcode(state: ErpState, itemId: string, code: string, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
+  const item = editTarget(state, itemId)
   const catalog = editable(item, role, 'comercial')
   if (!catalog.barcodes.some(entry => entry.code === code)) throw new DomainError('Código não encontrado no item')
   catalog.barcodes.forEach(entry => { entry.main = entry.code === code })
   const changes: Change[] = []
   syncMainBarcode(item, changes)
   if (!changes.length) throw new DomainError('Este já é o código principal')
-  commercialEdit(item)
   commit(catalog, actor, changes)
 }
 
@@ -119,9 +111,10 @@ export function createPriceTable(state: ErpState, input: Omit<PriceTable, 'id'>,
 
 /** Preço novo encerra o vigente na véspera. Vigência no passado não é aceita: o histórico não se reescreve. */
 export function setPrice(state: ErpState, itemId: string, input: { tableId: string; unit: string; value: number; validFrom: string }, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
+  const item = editTarget(state, itemId)
   const catalog = editable(item, role, 'comercial')
   if (!sellable(item)) throw new DomainError('Só item vendável tem preço de venda')
+  if (isBlockLocked(item, 'comercial')) throw new DomainError('O preço de venda fica travado para este tipo de produto')
   const table = state.priceTables.find(entry => entry.id === input.tableId)
   if (!table) throw new DomainError('Tabela de preço não encontrada')
   if (!(input.value > 0)) throw new DomainError('O preço tem de ser maior que zero')
@@ -132,12 +125,11 @@ export function setPrice(state: ErpState, itemId: string, input: { tableId: stri
   const current = currentPrice(item, table.id, input.unit, input.validFrom)
   for (const entry of same) if (!entry.validTo || entry.validTo >= input.validFrom) entry.validTo = addDays(input.validFrom, -1)
   catalog.prices.push({ id: nextId(state, 'PR'), tableId: table.id, unit: input.unit, value: round2(input.value), validFrom: input.validFrom, createdBy: actor })
-  commercialEdit(item)
   commit(catalog, actor, [{ field: `Preço · ${table.name} (${input.unit})`, from: current ? formatPrice(table, current.value) : '', to: `${formatPrice(table, input.value)} desde ${brDate(input.validFrom)}` }])
 }
 
 export function removePrice(state: ErpState, itemId: string, priceId: string, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
+  const item = editTarget(state, itemId)
   const catalog = editable(item, role, 'comercial')
   const price = catalog.prices.find(entry => entry.id === priceId)
   if (!price) throw new DomainError('Preço não encontrado')
@@ -157,7 +149,7 @@ export function costLayer(item: Item) {
 
 /** Custo-padrão com vigência. A data futura entra sozinha quando chega. */
 export function setStandardCost(state: ErpState, itemId: string, value: number, validFrom: string, reason: string, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
+  const item = editTarget(state, itemId)
   const catalog = editable(item, role, costLayer(item))
   if (catalog.nature === 'Serviço') throw new DomainError('Custo de serviço fica no catálogo de serviços')
   if (!(value > 0)) throw new DomainError('O custo tem de ser maior que zero')
@@ -187,12 +179,12 @@ export function rolledUpCost(state: ErpState, item: Item) {
 }
 
 export function updateProductionLead(state: ErpState, itemId: string, days: number, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
+  const item = editTarget(state, itemId)
   const catalog = editable(item, role, 'manufatura')
   if (!(days >= 0)) throw new DomainError('O prazo não pode ser negativo')
   const changes: Change[] = []
   track(changes, 'Lead time de produção', String(catalog.productionLeadDays), String(days))
-  if (!changes.length) throw new DomainError('Nada mudou')
+  if (!changes.length) throw new DomainError('Nada mudou: altere algum campo antes de salvar')
   catalog.productionLeadDays = days
   commit(catalog, actor, changes)
 }
@@ -206,9 +198,14 @@ export interface RouteStepInput {
 }
 
 function routingEditable(state: ErpState, itemId: string, role: Role) {
-  const item = findItem(state, itemId)
+  const item = editTarget(state, itemId)
   const catalog = editable(item, role, 'manufatura')
   if (!hasRouting(item)) throw new DomainError('Só produto fabricado tem roteiro')
+  const version = state.productRevisions.find(entry => entry.itemId === itemId && entry.status === 'Rascunho')
+  if (version) {
+    version.routing ??= structuredClone(item.routing ?? [])
+    return { item, catalog, routing: version.routing }
+  }
   item.routing ??= []
   return { item, catalog, routing: item.routing }
 }
@@ -231,13 +228,12 @@ export function saveRoutingStep(state: ErpState, itemId: string, input: RouteSte
     track(changes, `Roteiro · ${step.name} · recurso`, resource(step.resourceId), resource(input.resourceId))
     track(changes, `Roteiro · ${step.name} · tempo (min/un)`, brNumber(step.minutesPerUnit), brNumber(input.minutesPerUnit))
     track(changes, `Roteiro · ${step.name} · instruções`, step.instructions.join(' | '), instructions.join(' | '))
-    if (!changes.length) throw new DomainError('Nada mudou')
+    if (!changes.length) throw new DomainError('Nada mudou: altere algum campo antes de salvar')
     Object.assign(step, { name, resourceId: input.resourceId, minutesPerUnit: input.minutesPerUnit, instructions })
   } else {
     routing.push({ id: nextId(state, 'ST').toLowerCase(), name, resourceId: input.resourceId, minutesPerUnit: input.minutesPerUnit, instructions })
     changes.push({ field: 'Roteiro · operação incluída', from: '', to: `${name} · ${resource(input.resourceId)} · ${brNumber(input.minutesPerUnit)} min/un` })
   }
-  if (catalog.lifecycle === 'Em homologação') delete catalog.approvals.pcp
   commit(catalog, actor, changes)
   void item
 }
@@ -246,9 +242,8 @@ export function removeRoutingStep(state: ErpState, itemId: string, stepId: strin
   const { item, catalog, routing } = routingEditable(state, itemId, role)
   const step = routing.find(entry => entry.id === stepId)
   if (!step) throw new DomainError('Operação não encontrada')
-  if (routing.length === 1 && catalog.lifecycle === 'Ativo') throw new DomainError('Produto ativo precisa de ao menos uma operação no roteiro')
+  if (routing.length === 1 && catalog.publishedVersion > 0) throw new DomainError('Produto já publicado precisa de ao menos uma operação no roteiro')
   item.routing = routing.filter(entry => entry.id !== stepId)
-  if (catalog.lifecycle === 'Em homologação') delete catalog.approvals.pcp
   commit(catalog, actor, [{ field: 'Roteiro · operação removida', from: step.name, to: '' }])
 }
 
@@ -277,7 +272,7 @@ export function mainPhoto(item: Item) {
 }
 
 export function addMedia(state: ErpState, itemId: string, input: { kind: MediaKind; name: string; dataUrl?: string; size: number }, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
+  const item = editTarget(state, itemId)
   const catalog = editable(item, role, 'midia')
   const name = input.name.trim()
   if (!name) throw new DomainError('Informe o nome do arquivo')
@@ -295,7 +290,7 @@ export function addMedia(state: ErpState, itemId: string, input: { kind: MediaKi
 
 /** Liga o documento a uma versão de engenharia e decide se ele acompanha a OP. */
 export function setMediaUsage(state: ErpState, itemId: string, mediaId: string, usage: { revisionCode: string; sendToOp: boolean }, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
+  const item = editTarget(state, itemId)
   const catalog = editable(item, role, 'midia')
   const media = catalog.media.find(entry => entry.id === mediaId)
   if (!media) throw new DomainError('Arquivo não encontrado')
@@ -304,14 +299,14 @@ export function setMediaUsage(state: ErpState, itemId: string, mediaId: string, 
   const changes: Change[] = []
   track(changes, `Mídia · ${media.name} · versão`, media.revisionCode ?? '', usage.revisionCode)
   track(changes, `Mídia · ${media.name} · vai na OP`, media.sendToOp ? 'Sim' : 'Não', usage.sendToOp ? 'Sim' : 'Não')
-  if (!changes.length) throw new DomainError('Nada mudou')
+  if (!changes.length) throw new DomainError('Nada mudou: altere algum campo antes de salvar')
   media.revisionCode = usage.revisionCode || undefined
   media.sendToOp = usage.sendToOp || undefined
   commit(catalog, actor, changes)
 }
 
 export function removeMedia(state: ErpState, itemId: string, mediaId: string, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
+  const item = editTarget(state, itemId)
   const catalog = editable(item, role, 'midia')
   const media = catalog.media.find(entry => entry.id === mediaId)
   if (!media) throw new DomainError('Arquivo não encontrado')
@@ -324,7 +319,7 @@ export function removeMedia(state: ErpState, itemId: string, mediaId: string, ac
 }
 
 export function moveMedia(state: ErpState, itemId: string, mediaId: string, direction: -1 | 1, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
+  const item = editTarget(state, itemId)
   const catalog = editable(item, role, 'midia')
   const list = sortedMedia(item)
   const index = list.findIndex(entry => entry.id === mediaId)
@@ -336,7 +331,7 @@ export function moveMedia(state: ErpState, itemId: string, mediaId: string, dire
 }
 
 export function setMainMedia(state: ErpState, itemId: string, mediaId: string, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
+  const item = editTarget(state, itemId)
   const catalog = editable(item, role, 'midia')
   const media = catalog.media.find(entry => entry.id === mediaId)
   if (!media) throw new DomainError('Arquivo não encontrado')
@@ -350,7 +345,7 @@ export function setMainMedia(state: ErpState, itemId: string, mediaId: string, a
 /* ---------- Projetos e EAP ---------- */
 
 export function linkProject(state: ErpState, itemId: string, input: { projectId: string; milestoneId?: string; note: string }, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
+  const item = editTarget(state, itemId)
   const catalog = editable(item, role, 'projetos')
   const project = state.projects.find(entry => entry.id === input.projectId)
   if (!project) throw new DomainError('Projeto não encontrado')
@@ -359,17 +354,15 @@ export function linkProject(state: ErpState, itemId: string, input: { projectId:
   if (input.milestoneId && !milestone) throw new DomainError('Atividade da EAP não encontrada no projeto')
   if (catalog.projectLinks.some(link => link.projectId === project.id && (link.milestoneId ?? '') === (input.milestoneId ?? ''))) throw new DomainError('Este vínculo já existe')
   catalog.projectLinks.push({ projectId: project.id, milestoneId: milestone?.id, note: input.note.trim(), linkedBy: actor, linkedAt: now() })
-  if (catalog.lifecycle === 'Em homologação') delete catalog.approvals.tecnica
   commit(catalog, actor, [{ field: 'Projeto vinculado', from: '', to: `${project.id} · ${milestone?.title ?? 'sem atividade da EAP'}` }])
   log(state, 'Projetos', actor, `${item.code} vinculado${milestone ? ` à atividade "${milestone.title}"` : ''}`, undefined, project.id)
 }
 
 export function unlinkProject(state: ErpState, itemId: string, index: number, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
+  const item = editTarget(state, itemId)
   const catalog = editable(item, role, 'projetos')
   const [link] = catalog.projectLinks.splice(index, 1)
   if (!link) throw new DomainError('Vínculo não encontrado')
-  if (catalog.lifecycle === 'Em homologação') delete catalog.approvals.tecnica
   commit(catalog, actor, [{ field: 'Projeto vinculado', from: link.projectId, to: '' }])
 }
 
@@ -390,13 +383,8 @@ export function projectTrace(state: ErpState, itemId: string) {
 
 /* ---------- Fiscal: benefícios, reforma, matriz e SPED ---------- */
 
-function fiscalEdit(item: Item) {
-  const catalog = catalogOf(item)
-  if (catalog.lifecycle === 'Em homologação') delete catalog.approvals.fiscal
-}
-
 export function addBenefit(state: ErpState, itemId: string, input: { uf: string; kind: string; legalBasis: string; validTo?: string }, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
+  const item = editTarget(state, itemId)
   const catalog = editable(item, role, 'fiscal')
   if (!UFS.includes(input.uf)) throw new DomainError('Escolha a UF do benefício')
   if (!input.kind.trim()) throw new DomainError('Informe o tipo de benefício')
@@ -404,17 +392,15 @@ export function addBenefit(state: ErpState, itemId: string, input: { uf: string;
   if (input.validTo && input.validTo < today()) throw new DomainError('A validade já passou')
   if (catalog.benefits.some(entry => entry.uf === input.uf && entry.kind.toLowerCase() === input.kind.trim().toLowerCase())) throw new DomainError('Este benefício já está cadastrado para a UF')
   catalog.benefits.push({ id: nextId(state, 'BF'), uf: input.uf, kind: input.kind.trim(), legalBasis: input.legalBasis.trim(), validTo: input.validTo || undefined })
-  fiscalEdit(item)
   commit(catalog, actor, [{ field: `Benefício fiscal · ${input.uf}`, from: '', to: `${input.kind.trim()} (${input.legalBasis.trim()})${input.validTo ? ` até ${brDate(input.validTo)}` : ''}` }])
 }
 
 export function removeBenefit(state: ErpState, itemId: string, benefitId: string, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
+  const item = editTarget(state, itemId)
   const catalog = editable(item, role, 'fiscal')
   const benefit = catalog.benefits.find(entry => entry.id === benefitId)
   if (!benefit) throw new DomainError('Benefício não encontrado')
   catalog.benefits = catalog.benefits.filter(entry => entry.id !== benefitId)
-  fiscalEdit(item)
   commit(catalog, actor, [{ field: `Benefício fiscal · ${benefit.uf}`, from: benefit.kind, to: '' }])
 }
 
@@ -428,7 +414,7 @@ export function currentReform(item: Item, date = today()) {
 
 /** Camada da reforma (IBS/CBS) com vigência própria, separada do ICMS/IPI de hoje. */
 export function addReformEntry(state: ErpState, itemId: string, input: { cClassTrib: string; ibsReduction: number; cbsReduction: number; validFrom: string }, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
+  const item = editTarget(state, itemId)
   const catalog = editable(item, role, 'fiscal')
   const code = input.cClassTrib.replace(/\D/g, '')
   if (!/^\d{6}$/.test(code)) throw new DomainError('cClassTrib tem 6 dígitos')
@@ -438,12 +424,11 @@ export function addReformEntry(state: ErpState, itemId: string, input: { cClassT
   catalog.reform.push({ id: nextId(state, 'RT'), cClassTrib: code, ibsReduction: input.ibsReduction, cbsReduction: input.cbsReduction, validFrom: input.validFrom, createdBy: actor })
   const before = catalog.cClassTrib
   if (input.validFrom <= today()) catalog.cClassTrib = code
-  fiscalEdit(item)
   commit(catalog, actor, [{ field: 'Reforma tributária', from: before, to: `cClassTrib ${code} · redução IBS ${input.ibsReduction}% / CBS ${input.cbsReduction}% desde ${brDate(input.validFrom)}` }])
 }
 
 export function removeReformEntry(state: ErpState, itemId: string, entryId: string, actor: string, role: Role = 'Gestor') {
-  const item = findItem(state, itemId)
+  const item = editTarget(state, itemId)
   const catalog = editable(item, role, 'fiscal')
   const entry = catalog.reform.find(candidate => candidate.id === entryId)
   if (!entry) throw new DomainError('Entrada não encontrada')
@@ -496,7 +481,7 @@ const UNIT_NAME: Record<string, string> = { un: 'Unidade', kg: 'Quilograma', h: 
 
 export function spedEligible(item: Item) {
   const catalog = catalogOf(item)
-  return !catalog.deletedAt && catalog.nature !== 'Kit virtual' && catalog.lifecycle !== 'Em criação' && catalog.lifecycle !== 'Em homologação'
+  return !catalog.deletedAt && catalog.nature !== 'Kit virtual' && catalog.lifecycle !== 'Em criação ou revisão'
 }
 
 /** Registros 0190, 0200 e 0220 do Bloco 0 da EFD ICMS/IPI para os itens ativos. */
@@ -580,10 +565,10 @@ export function missingCombinations(state: ErpState, model: ItemModel) {
 
 export function createModel(state: ErpState, input: { templateId: string; name: string; axes: { name: string; values: string[] }[]; templateAttributes: Record<string, string> }, actor: string, role: Role = 'Gestor') {
   if (!canEdit(role, 'nucleo')) throw new DomainError(`Quem cria grade: ${editorsLabel('nucleo')}`)
-  const template = findItem(state, input.templateId)
-  const catalog = editable(template, role, 'nucleo')
+  const template = editTarget(state, input.templateId)
   if (template.type !== '04' || isKitVirtual(template)) throw new DomainError('Grade vale para produto acabado')
-  if (catalog.modelId) throw new DomainError('O item já pertence a uma grade')
+  if (catalogOf(template).modelId) throw new DomainError('O item já pertence a uma grade')
+  const catalog = editable(template, role, 'nucleo')
   const name = input.name.trim()
   if (name.length < 3) throw new DomainError('Dê um nome ao modelo')
   const axes = input.axes.map(axis => ({ name: axis.name.trim(), values: [...new Set(axis.values.map(value => value.trim()).filter(Boolean))] })).filter(axis => axis.name)
@@ -617,14 +602,14 @@ export function generateVariants(state: ErpState, modelId: string, combos: Recor
   const created: Item[] = []
   for (const combo of wanted) {
     const values = model.axes.map(axis => combo[axis.name])
-    const item = createItem(state, { name: `${model.name} ${values.join(' ')}`, type: template.type, unit: template.unit, classId: base.classId }, actor, role)
+    const item = createItem(state, { name: `${model.name} ${values.join(' ')}`, type: template.type, unit: template.unit, classId: base.classId, companyId: template.companyId ?? '' }, actor, role)
     Object.assign(item, { family: template.family, variant: values.join(' · '), cost: template.cost, leadTimeDays: template.leadTimeDays, supplier: template.supplier })
     const catalog = item.catalog!
     Object.assign(catalog, {
       ncm: base.ncm, cest: base.cest, origin: base.origin, exTipi: base.exTipi, cClassTrib: base.cClassTrib,
       reform: base.reform.map(entry => ({ ...entry })), benefits: base.benefits.map(entry => ({ ...entry, id: nextId(state, 'BF') })),
       commercialName: `${base.commercialName || model.name} ${values.join(' ')}`.trim(), brand: base.brand, productLine: base.productLine, categories: [...base.categories],
-      weightKg: base.weightKg, lengthCm: base.lengthCm, widthCm: base.widthCm, heightCm: base.heightCm, minLot: base.minLot, lotMultiple: base.lotMultiple,
+      weightKg: base.weightKg, grossWeightKg: base.grossWeightKg, lengthCm: base.lengthCm, widthCm: base.widthCm, heightCm: base.heightCm, minLot: base.minLot, lotMultiple: base.lotMultiple,
       productionLeadDays: base.productionLeadDays, lot: base.lot, expiry: base.expiry, serial: base.serial,
       conversions: base.conversions.map(entry => ({ ...entry })), modelId: model.id, attributes: { ...base.attributes, ...combo },
     })
@@ -637,19 +622,104 @@ export function generateVariants(state: ErpState, modelId: string, combos: Recor
 
 /* ---------- Kit virtual ---------- */
 
-/** O kit virtual não tem estoque: no pedido ele vira as linhas dos componentes, com o preço do kit rateado. */
-export function explodeKitLines(state: ErpState, lines: { itemId: string; quantity: number; unitPrice: number }[]) {
-  return lines.flatMap(line => {
-    const item = getItem(state, line.itemId)
-    if (!isKitVirtual(item)) return [line]
-    if (!item.bom?.length) throw new DomainError(`${item.code} é kit virtual sem composição liberada`)
-    const weights = item.bom.map(component => {
-      const part = getItem(state, component.itemId)
-      return currentPrice(part)?.value ?? (part.cost * 2.4 || 1)
-    })
-    const base = item.bom.reduce((sum, component, index) => sum + component.quantity * weights[index], 0)
-    return item.bom.map((component, index) => ({
-      itemId: component.itemId, quantity: round3(component.quantity * line.quantity), unitPrice: round2(line.unitPrice * weights[index] / base), kitId: item.id,
-    }))
+/** Motivos de recusa do aceite com kit virtual. Os códigos são os do `thalamus2-comercial-api`. */
+export type KitIssueCode = 'kit_without_components' | 'kit_component_inactive' | 'kit_component_quantity' | 'kit_component_without_price'
+
+export interface KitIssue {
+  code: KitIssueCode
+  kitId: string
+  message: string
+}
+
+/** Linha que o pedido recebe: produto comum, componente de kit ou serviço de kit. */
+export interface KitExplodedLine {
+  itemId?: string
+  serviceId?: string
+  isService: boolean
+  code: string
+  description: string
+  unit: string
+  quantity: number
+  unitPrice: number
+  kitId?: string
+}
+
+interface KitComponent {
+  itemId?: string
+  serviceId?: string
+  code: string
+  description: string
+  unit: string
+  quantity: number
+  price?: number
+  active: boolean
+}
+
+function kitComponents(state: ErpState, kit: Item): KitComponent[] {
+  const parts = (kit.bom ?? []).map(line => {
+    const part = getItem(state, line.itemId)
+    const catalog = catalogOf(part)
+    return {
+      itemId: part.id, code: part.code, description: part.name, unit: part.unit, quantity: line.quantity,
+      price: currentPrice(part)?.value, active: catalog.lifecycle === 'Ativo' && !catalog.deletedAt,
+    }
   })
+  const services = (kit.kitServices ?? []).map(line => {
+    const service = state.services.find(entry => entry.id === line.serviceId)
+    return {
+      serviceId: line.serviceId, code: service?.code ?? line.serviceId, description: service?.name ?? 'Serviço excluído do banco', unit: service?.unit ?? 'un',
+      quantity: line.quantity, price: service && service.price > 0 ? service.price : undefined, active: !!service && service.status === 'Ativo' && !service.deletedAt,
+    }
+  })
+  return [...parts, ...services]
+}
+
+/**
+ * Explosão do kit virtual, sem gravar nada: o aceite e a prévia da proposta usam a mesma conta.
+ * O kit vira os componentes da estrutura vigente (produtos e serviços), com quantidade × quantidade do kit
+ * e o preço do kit rateado pelo preço de cada componente. Componente sem preço recusa: o rateio não inventa número.
+ * Um nível só: componente que é kit não é explodido de novo.
+ */
+export function kitExplosion(state: ErpState, lines: { itemId: string; quantity: number; unitPrice: number }[]) {
+  const exploded: KitExplodedLine[] = []
+  const issues: KitIssue[] = []
+  for (const line of lines) {
+    const item = getItem(state, line.itemId)
+    if (!isKitVirtual(item)) {
+      exploded.push({ itemId: item.id, isService: false, code: item.code, description: item.name, unit: item.unit, quantity: line.quantity, unitPrice: line.unitPrice })
+      continue
+    }
+    const components = kitComponents(state, item)
+    const found: KitIssue[] = []
+    const issue = (code: KitIssueCode, message: string) => found.push({ code, kitId: item.id, message })
+    if (!components.length) issue('kit_without_components', `${item.code} é kit virtual sem composição liberada na Engenharia.`)
+    for (const component of components) {
+      const kind = component.serviceId ? 'O serviço' : 'O componente'
+      if (!component.active) issue('kit_component_inactive', `${kind} ${component.code} do kit ${item.code} não está ativo.`)
+      if (!(component.quantity > 0)) issue('kit_component_quantity', `${kind} ${component.code} do kit ${item.code} está sem quantidade.`)
+      if (component.price === undefined) issue('kit_component_without_price', `${kind} ${component.code} do kit ${item.code} não tem preço; o preço do kit não pode ser rateado.`)
+    }
+    const base = components.reduce((sum, component) => sum + component.quantity * (component.price ?? 0), 0)
+    if (components.length && !found.length && base <= 0) issue('kit_component_without_price', `O kit ${item.code} não tem preço nos componentes para ratear.`)
+    if (found.length) {
+      issues.push(...found)
+      continue
+    }
+    for (const component of components) {
+      exploded.push({
+        itemId: component.itemId, serviceId: component.serviceId, isService: !!component.serviceId, code: component.code, description: component.description, unit: component.unit,
+        quantity: round3(component.quantity * line.quantity), unitPrice: round2(line.unitPrice * component.price! / base), kitId: item.id,
+      })
+    }
+  }
+  return { lines: exploded, issues }
+}
+
+/** O kit virtual não tem estoque: no pedido ele vira as linhas dos componentes. Recusa pelo primeiro motivo encontrado. */
+export function explodeKitLines(state: ErpState, lines: { itemId: string; quantity: number; unitPrice: number }[]): SalesOrderLine[] {
+  const { lines: exploded, issues } = kitExplosion(state, lines)
+  if (issues.length) throw new DomainError(issues[0].message)
+  return exploded.map(({ itemId, serviceId, isService, quantity, unitPrice, kitId }) => isService
+    ? { serviceId, isService: true, quantity, unitPrice, kitId }
+    : { itemId, quantity, unitPrice, ...(kitId ? { kitId } : {}) })
 }

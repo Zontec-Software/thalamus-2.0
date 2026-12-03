@@ -9,37 +9,36 @@ import { useRouter } from 'vue-router'
 import { Plus, Search } from 'lucide-vue-next'
 import StatusBadge from '../components/StatusBadge.vue'
 import NewProposalModal from '../components/sales/NewProposalModal.vue'
-import { commercialProposals, invoiceOf, proposalInvoice } from '../domain/commercial'
-import type { SalesDocument } from '../domain/enterprise'
+import { commercialProposals, invoiceOf, proposalInvoice, type CommercialRow } from '../domain/commercial'
 import { useErpStore } from '../stores/erp'
 import { useUiStore } from '../stores/ui'
 import { fmtCurrency, fmtDate } from '../utils/format'
 import TablePager from './products/TablePager.vue'
 import { usePager } from './products/shared'
-import { useCrmScope } from './crm/shared'
+import { useCompanies } from './crm/shared'
 
 const store = useErpStore()
 const ui = useUiStore()
 const router = useRouter()
-const { tenantName } = useCrmScope()
+const { companyName } = useCompanies()
 const typed = ref('')
 const query = ref('')
 const creating = ref(false)
 
-const customerOf = (row: SalesDocument) => row.order && !row.proposal ? store.customerName(row.order.customerId) : store.partnerName(row.partnerId)
-const noteOf = (row: SalesDocument) => row.proposal ? proposalInvoice(store.state, row.proposal) : invoiceOf(store.state, row.order?.id)
-const tenantOf = (row: SalesDocument) => tenantName(store.state.opportunities.find(entry => entry.id === row.opportunityId)?.tenantId)
-const channelOf = (row: SalesDocument) => row.order?.channel ?? row.proposal?.channel ?? store.state.opportunities.find(entry => entry.id === row.opportunityId)?.channel ?? 'Direto'
+const customerOf = (row: CommercialRow) => row.order && !row.proposal ? store.customerName(row.order.customerId) : store.partnerName(row.partnerId)
+const noteOf = (row: CommercialRow) => row.proposal ? proposalInvoice(store.state, row.proposal) : invoiceOf(store.state, row.order?.id)
+const channelOf = (row: CommercialRow) => row.order?.channel ?? row.proposal?.channel ?? store.state.opportunities.find(entry => entry.id === row.opportunityId)?.channel ?? 'Direto'
+/** Um texto só, procurado em todas as colunas. */
 const rows = computed(() => {
-  const terms = query.value.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const term = query.value.trim().toLowerCase()
   return commercialProposals(store.state).filter(row => {
-    const text = [row.number, row.order?.id, row.order?.omieId, customerOf(row), row.stage, channelOf(row), noteOf(row), tenantOf(row)].join(' ').toLowerCase()
-    return terms.every(term => text.includes(term))
+    const text = [row.number, `versão ${row.version}`, row.order?.id, row.order?.omieId, customerOf(row), fmtCurrency(row.value), String(row.value), fmtDate(row.deliveryDate), row.stage, channelOf(row), noteOf(row), companyName(row.companyId)].join(' ').toLowerCase()
+    return !term || text.includes(term)
   })
 })
 const { page, size, pages, slice } = usePager(rows, 25, 'propostas')
 
-function open(row: SalesDocument) {
+function open(row: CommercialRow) {
   if (row.proposal) router.push(`/pedidos/proposta/${row.proposal.id}`)
   else if (row.order) ui.orderDrawer = row.order.id
 }
@@ -48,7 +47,7 @@ function open(row: SalesDocument) {
 <template>
   <article class="card flush" data-tour="orders-table">
     <form class="list-tools orders-tools" @submit.prevent="query = typed">
-      <input v-model="typed" class="filter grow" placeholder="Pesquisar propostas" aria-label="Pesquisar propostas" />
+      <input v-model="typed" class="filter grow" placeholder="Buscar em todas as colunas" aria-label="Buscar em todas as colunas" />
       <button type="submit" class="button secondary"><Search :size="14" /> Buscar</button>
       <button type="button" class="button" data-tour="new-proposal" @click="creating = true"><Plus :size="14" /> Nova proposta</button>
     </form>
@@ -59,7 +58,7 @@ function open(row: SalesDocument) {
         <tr v-for="row in slice" :key="row.key" class="clickable" @click="open(row)">
           <td>
             <span class="cell-main code">{{ row.number }}</span>
-            <span class="cell-sub">{{ row.proposal ? `versão ${row.proposal.version ?? 1}` : `Omie ${row.order?.omieId ?? ''}`.trim() }}</span>
+            <span class="cell-sub">{{ row.proposal ? `versão ${row.version}` : `Omie ${row.order?.omieId ?? ''}`.trim() }}</span>
           </td>
           <td>{{ customerOf(row) }}</td>
           <td>{{ fmtCurrency(row.value) }}</td>
@@ -67,11 +66,11 @@ function open(row: SalesDocument) {
           <td>{{ channelOf(row) }}</td>
           <td><StatusBadge :value="row.stage" /></td>
           <td>{{ noteOf(row) ?? '—' }}</td>
-          <td>{{ tenantOf(row) }}</td>
+          <td>{{ companyName(row.companyId) }}</td>
         </tr>
       </tbody>
     </table>
-    <p v-if="!rows.length" class="empty-note">Nenhuma proposta para essa pesquisa.</p>
+    <p v-if="!rows.length" class="empty-note">Nenhuma proposta encontrada.</p>
     <TablePager v-model:page="page" v-model:size="size" :pages="pages" :range="`${rows.length} proposta(s)`" />
   </article>
 

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { CheckCircle2, GitBranch, GitCompare, Plus, Trash2 } from 'lucide-vue-next'
+import { GitBranch, GitCompare, Plus, Trash2 } from 'lucide-vue-next'
 import StatusBadge from '../../../components/StatusBadge.vue'
-import { catalogOf, hasRouting, inUse } from '../../../domain/catalog'
+import { ENTRY_LOCATIONS, catalogOf, hasRouting, inUse, isBlockLocked } from '../../../domain/catalog'
 import { revisionDiff } from '../../../domain/engineering'
 import { lineNeed, today } from '../../../domain/engine'
 import RoutingSection from '../sections/RoutingSection.vue'
@@ -28,6 +28,11 @@ const revision = computed(() => revisions.value.find(entry => entry.id === selec
 const isDraft = computed(() => revision.value?.status === 'Rascunho')
 const disabled = computed(() => readOnly(props.item, ui.role, 'manufatura'))
 const routed = computed(() => hasRouting(props.item))
+const entryForm = reactive({ entryLocation: '', serial: false })
+const entryOpen = computed(() => !isBlockLocked(props.item, 'roteiro'))
+watch(() => [props.item.id, catalogOf(props.item).version], () => {
+  Object.assign(entryForm, { entryLocation: catalogOf(props.item).entryLocation, serial: catalogOf(props.item).serial })
+}, { immediate: true })
 
 type View = 'estrutura' | 'roteiro' | 'ops'
 const view = ref<View>('estrutura')
@@ -50,7 +55,6 @@ const line = reactive({ componentId: '', quantity: 1, loss: 0 })
 const opening = ref(false)
 const notes = ref('')
 const todayIso = today()
-const validFrom = ref(todayIso)
 const date = (iso?: string) => iso ? iso.slice(0, 10).split('-').reverse().join('/') : ''
 const label = (entry: ProductRevision) => {
   if (entry.status !== 'Liberada') return entry.status
@@ -65,7 +69,6 @@ const lineCost = (entry: BomLine) => store.item(entry.itemId).cost * lineNeed(en
 const material = computed(() => (revision.value?.lines ?? []).reduce((sum, entry) => sum + lineCost(entry), 0))
 const steps = computed(() => revision.value?.routing ?? props.item.routing ?? [])
 const ops = computed(() => store.state.productionOrders.filter(op => op.revisionId && op.revisionId === selectedId.value))
-const pendingChecks = computed(() => revision.value?.checklist.filter(entry => !entry.done).length ?? 0)
 
 function open() {
   const created = store.newRevision(props.item.id, notes.value)
@@ -80,11 +83,24 @@ function addLine() {
   if (!revision.value || !line.componentId) return
   if (store.setBomLine(revision.value.id, line.componentId, line.quantity, line.loss) !== undefined) Object.assign(line, { componentId: '', quantity: 1, loss: 0 })
 }
+
+const isKit = computed(() => catalogOf(props.item).nature === 'Kit virtual')
+const serviceOf = (id: string) => store.state.services.find(entry => entry.id === id)
+const serviceDiff = (id: string) => diff.value?.services.find(entry => entry.serviceId === id && entry.kind !== 'removido')
+const removedServices = computed(() => diff.value?.services.filter(entry => entry.kind === 'removido') ?? [])
+const serviceCandidates = computed(() => store.state.services
+  .filter(entry => !entry.deletedAt && entry.status === 'Ativo' && entry.sellable && !(revision.value?.kitServices ?? []).some(lineEntry => lineEntry.serviceId === entry.id))
+  .sort((a, b) => a.code.localeCompare(b.code)))
+const serviceLine = reactive({ serviceId: '', quantity: 1 })
+function addService() {
+  if (!revision.value || !serviceLine.serviceId) return
+  if (store.setKitService(revision.value.id, serviceLine.serviceId, serviceLine.quantity) !== undefined) Object.assign(serviceLine, { serviceId: '', quantity: 1 })
+}
 </script>
 
 <template>
   <PermHint :item="item" layer="manufatura" />
-  <p v-if="catalogOf(item).nature === 'Kit virtual'" class="notice info">Kit virtual: não é estocado. A estrutura explode em componentes na proposta e no pedido.</p>
+  <p v-if="catalogOf(item).nature === 'Kit virtual'" class="notice info">Kit virtual: não é estocado. A estrutura (produtos e serviços) explode em componentes no aceite da proposta, com o preço do kit rateado pelo preço de cada componente.</p>
   <p v-else-if="item.unit === 'kit'" class="notice info">Kit físico: é montado e estocado como produto próprio. A montagem baixa os componentes da versão vigente.</p>
 
   <div class="rev-bar" data-tour="product-versions">
@@ -95,13 +111,13 @@ function addLine() {
       </button>
       <p v-if="!revisions.length" class="empty-note">Sem versões. Abra a primeira para montar a estrutura.</p>
     </div>
-    <button v-if="!revisions.some(entry => entry.status === 'Rascunho')" type="button" class="button secondary small" :disabled="disabled" @click="opening = !opening"><GitBranch :size="14" /> Nova versão</button>
+    <button v-if="!revisions.some(entry => entry.status === 'Rascunho')" type="button" class="button secondary small" :disabled="disabled" :title="disabled ? 'Abra a revisão do produto (Editar) para mudar a estrutura' : ''" @click="opening = !opening"><GitBranch :size="14" /> Nova versão</button>
   </div>
   <form v-if="opening" class="inline-form row" @submit.prevent="open">
     <input v-model="notes" class="filter grow" placeholder="Motivo da nova versão" required />
     <button class="button small" type="submit">Abrir versão {{ revisions.length ? 'como cópia da vigente' : '' }}</button>
     <button class="button ghost small" type="button" @click="opening = false">Cancelar</button>
-    <small class="cell-sub" style="flex-basis:100%">Mudança com impacto em estoque, OP ou pedido: abra pela aba Mudanças.</small>
+    <small class="cell-sub" style="flex-basis:100%">A versão de estrutura entra em vigor na publicação do produto. Mudança com impacto em estoque, OP ou pedido: peça a revisão em Revisões.</small>
   </form>
 
   <template v-if="revision">
@@ -112,7 +128,7 @@ function addLine() {
           <span v-if="revision.notes">{{ revision.notes }}</span>
           <span v-if="revision.validFrom">Vigência <b>{{ period(revision) }}</b></span>
           <span v-else>Aberta por <b>{{ revision.createdBy ?? '—' }}</b> em {{ date(revision.createdAt) }}</span>
-          <span v-if="revision.releasedBy">Liberada por <b>{{ revision.releasedBy }}</b></span>
+          <span v-if="revision.releasedBy">Publicada por <b>{{ revision.releasedBy }}</b></span>
           <RouterLink v-if="changeOf(revision)" :to="{ query: { aba: 'mudancas' } }" class="eco-tag">{{ changeOf(revision)!.id }} · {{ changeOf(revision)!.stage }}</RouterLink>
         </div>
       </div>
@@ -188,9 +204,64 @@ function addLine() {
         </table>
       </div>
       <p v-if="!revision.lines?.length" class="empty-note">Nenhum componente nesta versão.</p>
+
+      <template v-if="isKit">
+        <h3 class="drawer-title">Serviços do kit</h3>
+        <p class="cell-sub">Serviço do banco de serviços que vai junto no pedido, como linha de serviço: não gera OP, reserva nem embarque, e no Omie sai como serviço. Precisa estar ativo, liberado para venda e com preço.</p>
+        <div class="table-scroll">
+          <table class="dense bom-table">
+            <thead><tr><th>Serviço</th><th class="num">Quantidade</th><th class="num">Preço</th><th v-if="isDraft && !disabled" /></tr></thead>
+            <tbody>
+              <tr v-for="entry in revision.kitServices ?? []" :key="entry.serviceId">
+                <td>
+                  <span class="cell-main code">{{ serviceOf(entry.serviceId)?.code ?? entry.serviceId }}</span>
+                  <span class="cell-sub">{{ serviceOf(entry.serviceId)?.name ?? 'Serviço excluído do banco' }}</span>
+                  <span v-if="serviceDiff(entry.serviceId)" class="diff-tag" :class="serviceDiff(entry.serviceId)!.kind === 'novo' ? 'diff-add' : 'diff-mod'">{{ serviceDiff(entry.serviceId)!.kind === 'novo' ? 'novo' : `era ${serviceDiff(entry.serviceId)!.detail.split(' → ')[0]}` }}</span>
+                  <span v-if="serviceOf(entry.serviceId)?.status !== 'Ativo'" class="cell-sub risk-text">Inativo: o aceite recusa</span>
+                </td>
+                <td class="num">
+                  <span class="unit-input">
+                    <input v-if="isDraft && !disabled" :value="entry.quantity" class="cell-input" type="number" min="0" step="0.001" @change="store.setKitService(revision.id, entry.serviceId, Number(($event.target as HTMLInputElement).value))" />
+                    <span v-else>{{ fmtNumber(entry.quantity, 3) }}</span>
+                    <small>{{ serviceOf(entry.serviceId)?.unit }}</small>
+                  </span>
+                </td>
+                <td class="num">
+                  <template v-if="serviceOf(entry.serviceId)?.price">{{ fmtCurrency(serviceOf(entry.serviceId)!.price) }}</template>
+                  <span v-else class="risk-text">Sem preço</span>
+                </td>
+                <td v-if="isDraft && !disabled" class="num"><button type="button" class="icon-plain" title="Remover serviço" @click="store.removeKitService(revision.id, entry.serviceId)"><Trash2 :size="14" /></button></td>
+              </tr>
+              <tr v-for="entry in removedServices" :key="`del-${entry.serviceId}`" class="removed-row">
+                <td><span class="diff-del code">{{ serviceOf(entry.serviceId)?.code ?? entry.serviceId }}</span><span class="diff-tag diff-del">removido</span></td>
+                <td class="num"><span class="diff-del">{{ entry.detail }}</span></td><td /><td v-if="isDraft && !disabled" />
+              </tr>
+            </tbody>
+            <tfoot v-if="isDraft && !disabled">
+              <tr class="add-row">
+                <td>
+                  <select v-model="serviceLine.serviceId" class="filter" style="width:100%">
+                    <option v-for="entry in serviceCandidates" :key="entry.id" :value="entry.id">{{ entry.code }} · {{ entry.name }} · {{ fmtCurrency(entry.price) }}</option>
+                  </select>
+                </td>
+                <td class="num"><input v-model.number="serviceLine.quantity" class="cell-input" type="number" min="0.001" step="0.001" title="Quantidade" @keydown.enter.prevent="addService" /></td>
+                <td colspan="2" class="num"><button type="button" class="button small" :disabled="!serviceLine.serviceId" @click="addService"><Plus :size="13" /> Incluir serviço</button></td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+        <p v-if="!revision.kitServices?.length" class="empty-note">Nenhum serviço nesta versão do kit.</p>
+      </template>
     </template>
 
     <template v-else-if="view === 'roteiro'">
+      <fieldset v-if="entryOpen" class="layer filter-row" style="margin-bottom:12px" :disabled="disabled">
+        <label class="cell-sub">Local de estoque de entrada
+          <select v-model="entryForm.entryLocation" class="filter"><option value="">Escolha</option><option v-for="location in ENTRY_LOCATIONS" :key="location">{{ location }}</option></select>
+        </label>
+        <label class="check-option"><input v-model="entryForm.serial" type="checkbox" /> Seriável</label>
+        <button type="button" class="button secondary small" @click="store.updateRoutingEntry(item.id, { ...entryForm })">Salvar entrada</button>
+      </fieldset>
       <RoutingSection :item="item" :revision="revision" />
       <template v-if="diff && diff.routing.length">
         <h3 class="drawer-title">O que mudou no roteiro {{ compareBase ? `em relação à versão ${compareBase.code}` : 'em relação à vigente' }}</h3>
@@ -209,18 +280,13 @@ function addLine() {
 
     <section v-if="isDraft" class="release-panel">
       <header>
-        <h3>Liberação da versão {{ revision.code }}</h3>
-        <span class="cell-sub">{{ pendingChecks ? `${pendingChecks} conferência(s) pendente(s)` : 'Conferências feitas' }} · qualquer alteração desmarca o checklist</span>
+        <h3>Versão {{ revision.code }} em rascunho</h3>
+        <span class="cell-sub">Faz parte da revisão do produto e entra em vigor na publicação, junto com o resto do cadastro.</span>
       </header>
-      <div class="revision-checklist">
-        <button v-for="check in revision.checklist" :key="check.label" type="button" class="check-pill" :class="{ done: check.done }" :disabled="disabled" @click="store.toggleRevisionCheck(revision.id, check.label)"><CheckCircle2 :size="13" /> {{ check.label }}</button>
-      </div>
-      <p v-if="changeOf(revision)" class="notice info">Esta versão pertence à mudança {{ changeOf(revision)!.id }}. Ela é liberada quando a mudança for implementada, em {{ date(changeOf(revision)!.effectiveDate) }}.</p>
+      <p v-if="changeOf(revision)" class="notice info">Esta versão pertence à mudança {{ changeOf(revision)!.id }}. Ela é publicada quando a mudança for implementada, em {{ date(changeOf(revision)!.effectiveDate) }}.</p>
       <fieldset v-else class="layer release-actions" :disabled="disabled">
-        <label class="cell-sub">Vigente a partir de <input v-model="validFrom" class="filter" type="date" :min="todayIso" /></label>
-        <button type="button" class="button" :disabled="pendingChecks > 0 || !revision.lines?.length" @click="store.releaseRevision(revision.id, validFrom)">Liberar versão {{ revision.code }}</button>
-        <button type="button" class="button ghost" @click="store.discardBomVersion(revision.id)">Descartar</button>
-        <small class="cell-sub">Hoje: entra em vigor na hora. Data futura: fica programada e a atual vale até a véspera. OPs abertas não mudam.</small>
+        <button type="button" class="button ghost" @click="store.discardBomVersion(revision.id)">Descartar só a estrutura</button>
+        <small class="cell-sub">A versão vigente segue até a publicação. OPs abertas não mudam.</small>
       </fieldset>
     </section>
   </template>

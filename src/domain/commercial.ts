@@ -1,14 +1,18 @@
+import { hasFullAccess } from './access'
+import { sellable } from './catalog'
 import { currentOwnerOf } from './crmEffort'
 import type { ErpState } from './engine'
-import { DomainError, assertUsable, getItem, log, now, salesOrderStatus, today } from './engine'
-import { requestChangeForOpportunity } from './engineering'
+import { DEFAULT_TENANT, DomainError, activeCompanies, assertUsable, getItem, log, now, salesOrderStatus, today } from './engine'
+import { createRevisionRequest } from './revisions'
 import {
-  FISCAL_SCENARIOS, SALES_PIPELINE, addProposalLine, advanceProposal, cancelProposal, cancelSalesOrder, confirmSalesOrder, createOpportunity, createProposal,
-  opportunityIsOpen, opportunityIsWon, proposalIsLive, proposalSalesStage, reopenWonOpportunity, reviseProposal, salesDocuments, setSalesGoal, updateProposal, type SalesDocument, type SalesStage,
+  FISCAL_SCENARIOS, SALES_PIPELINE, addProposalLine, advanceProposal, approveSalesGoal, cancelProposal, cancelSalesOrder, confirmSalesOrder, createDemand, createOpportunity, createProject, createProposal,
+  listPrice, opportunityIsOpen, opportunityIsWon, proposalIsLive, proposalSalesStage, reopenWonOpportunity, reviseProposal, salesDocuments, setSalesGoal, tasksForRole, updateProposal,
+  type SalesDocument, type SalesStage,
 } from './enterprise'
+import { missingProfile } from './organization'
 import { assertClientOpen, createPartner } from './partners'
 import { assignPartnerOwner } from './crmRoutine'
-import type { BusinessPartner, CrmActivity, FiscalScenario, Opportunity, Proposal, ProposalSalesStage } from '../types/domain'
+import type { BusinessPartner, CrmActivity, FiscalScenario, Opportunity, ProjectRequest, Proposal, ProposalSalesStage, Role, SalesGoal } from '../types/domain'
 
 /* Comercial: as telas Painel, CRM, Pedidos (propostas comerciais) e Clientes, e a parte comercial de Minhas tarefas.
  * Monta o que essas telas pedem a partir das regras do CRM e das propostas, sem duplicar nenhuma delas. */
@@ -21,6 +25,8 @@ export interface ProposalDraftInput {
   paymentTerms: string
   deliveryDate: string
   fiscalScenario: FiscalScenario
+  /** `false` salva como rascunho, sem enviar. Ausente ou `true` cria e envia. */
+  send?: boolean
 }
 
 /** Confere tudo antes de gravar: sem isto, um item recusado deixaria um rascunho pela metade. */
@@ -47,7 +53,7 @@ export function createProposalWithItems(state: ErpState, opportunityId: string, 
   proposal.lines = []
   for (const line of input.lines) addProposalLine(state, proposal.id, line, actor)
   updateProposal(state, proposal.id, { paymentTerms: input.paymentTerms, suggestedDate: input.deliveryDate, fiscalScenario: input.fiscalScenario }, actor)
-  return advanceProposal(state, proposal.id, actor)
+  return input.send === false ? proposal : advanceProposal(state, proposal.id, actor)
 }
 
 /**
@@ -56,7 +62,7 @@ export function createProposalWithItems(state: ErpState, opportunityId: string, 
  */
 export function createDirectProposal(
   state: ErpState,
-  input: ProposalDraftInput & { partnerId: string; ownerId: string; tenantId: string },
+  input: ProposalDraftInput & { partnerId: string; ownerId: string; tenantId: string; companyId?: string },
   actor: string,
 ) {
   if (!input.partnerId) throw new DomainError('Escolha o cliente')
@@ -65,7 +71,7 @@ export function createDirectProposal(
   const partner = state.partners.find(entry => entry.id === input.partnerId)!
   const opportunity = createOpportunity(state, {
     partnerId: partner.id, title: `Proposta direta · ${partner.name}`, ownerId: input.ownerId, value: 0, expectedClose: input.deliveryDate,
-    source: 'Cliente existente', nextAction: 'Acompanhar a proposta', tenantId: input.tenantId, contact: partner.contact || undefined,
+    source: 'Cliente existente', nextAction: 'Acompanhar a proposta', tenantId: input.tenantId, companyId: input.companyId, contact: partner.contact || undefined,
     email: partner.email || undefined, phone: partner.phone, segment: partner.vertical, directProposal: true,
     itemIds: input.lines.flatMap(line => line.itemId ? [line.itemId] : []),
   }, actor)
@@ -187,18 +193,23 @@ export function proposalInvoice(state: ErpState, proposal: Proposal) {
   return invoiceOf(state, proposal.salesOrderId) ?? (proposalSalesStage(state, proposal) === 'Faturada' ? proposal.invoiceNumber : undefined)
 }
 
+/** Linha de Propostas comerciais com a empresa do documento (a da proposta, a do pedido ou a padrão). */
+export type CommercialRow = SalesDocument & { companyId: string; version: number }
+
 /** Cada versão enviada é uma linha de Propostas comerciais, com o pedido importado do Omie que não tem proposta. */
-export function commercialProposals(state: ErpState): SalesDocument[] {
+export function commercialProposals(state: ErpState): CommercialRow[] {
+  const fallback = activeCompanies(state).find(entry => entry.isDefault)?.id ?? ''
   const versions = state.proposals.filter(entry => entry.status !== 'Rascunho').map(proposal => {
     const order = proposal.salesOrderId ? state.salesOrders.find(entry => entry.id === proposal.salesOrderId) : undefined
     const stage = proposal.cancelReason?.startsWith('Substituída') ? 'Cancelada' as const : proposalSalesStage(state, proposal)
+    const companyId = proposal.companyId ?? order?.companyId ?? state.opportunities.find(entry => entry.id === proposal.opportunityId)?.companyId ?? fallback
     return {
-      key: proposal.id, number: proposalNumber(proposal), partnerId: proposal.partnerId, stage,
+      key: proposal.id, number: proposalNumber(proposal), partnerId: proposal.partnerId, stage, companyId, version: proposal.version ?? 1,
       value: order ? order.value : Math.round(proposal.lines.reduce((sum, line) => sum + line.quantity * line.unitPrice, 0) * (1 - proposal.discount / 100) * 100) / 100,
       deliveryDate: order?.promisedDate ?? proposal.suggestedDate, date: proposal.createdAt, proposal, order, opportunityId: proposal.opportunityId,
     }
   })
-  const omieOnly = salesDocuments(state).filter(row => !row.proposal)
+  const omieOnly = salesDocuments(state).filter(row => !row.proposal).map(row => ({ ...row, companyId: row.order?.companyId ?? fallback, version: 1 }))
   return [...versions, ...omieOnly].sort((a, b) => b.date.localeCompare(a.date))
 }
 
@@ -234,11 +245,19 @@ export function salesFunnel(opportunities: Opportunity[], stages: Opportunity['s
   })
 }
 
-/** Conversão do recorte: ganhas sobre ganhas e perdidas. Sem nenhuma encerrada, não há conversão. */
+/** Conversão do recorte: ganhas sobre ganhas e perdidas. Sem nenhuma encerrada, a conversão é 0%. */
 export function conversionOf(opportunities: Opportunity[]) {
   const won = opportunities.filter(opportunityIsWon).length
   const lost = opportunities.filter(entry => entry.stage === 'Perdido').length
-  return { won, lost, rate: won + lost ? won / (won + lost) : null }
+  return { won, lost, rate: won + lost ? won / (won + lost) : 0 }
+}
+
+/** Tempo em aberto: conta da primeira proposta ou, sem proposta, da ação mais antiga; sem nenhuma, da criação. */
+export function openSince(state: Pick<ErpState, 'proposals'>, entry: Pick<Opportunity, 'id' | 'activities' | 'createdAt'>, on = today()) {
+  const proposal = state.proposals.filter(item => item.opportunityId === entry.id).map(item => item.createdAt).sort()[0]
+  const action = entry.activities.map(item => item.at).sort()[0]
+  const since = (proposal ?? action ?? entry.createdAt ?? on).slice(0, 10)
+  return { since, days: Math.max(0, Math.round((new Date(on).getTime() - new Date(since).getTime()) / 86_400_000)), from: proposal ? 'proposta' as const : action ? 'ação' as const : 'criação' as const }
 }
 
 /** Meses do ano que já passaram e não mudam mais de meta. */
@@ -249,31 +268,68 @@ export function frozenMonths(year: number, on = today()) {
   return currentMonth - 1
 }
 
-/** Rateia a soma do ano pelos meses abertos. Os congelados ficam como estão; o último mês aberto absorve o resto. */
+/**
+ * Rateia a soma do ano pelos meses abertos. Os congelados ficam como estão; o último mês aberto absorve o resto.
+ * Nunca recusa nem fica negativo: soma abaixo do que já passou zera os meses abertos.
+ */
 export function rateGoal(total: number, months: number[], frozen: number) {
-  if (months.length !== 12) throw new DomainError('Informe os doze meses')
-  if (frozen >= 12) throw new DomainError('Todos os meses do ano já passaram')
-  const fixed = months.slice(0, frozen).reduce((sum, value) => sum + value, 0)
-  const rest = Math.round(total) - fixed
-  if (rest < 0) throw new DomainError('A soma do ano fica abaixo do que já está nos meses passados')
+  const list = Array.from({ length: 12 }, (_, index) => Math.max(0, Number(months[index]) || 0))
+  if (frozen >= 12) return list
+  const fixed = list.slice(0, frozen).reduce((sum, value) => sum + value, 0)
+  const rest = Math.max(0, Math.round(Number(total) || 0) - fixed)
   const open = 12 - frozen
   const base = Math.floor(rest / open)
-  return months.map((value, index) => index < frozen ? value : index === 11 ? rest - base * (open - 1) : base)
+  return list.map((value, index) => index < frozen ? value : index === 11 ? rest - base * (open - 1) : base)
 }
 
-/** Grava a meta da empresa. Mês que já passou não muda: ele vale como estava. A meta segue para aprovação. */
-export function saveSalesGoal(state: ErpState, tenantId: string, year: number, months: number[], actor: string, on = today()) {
+const monthsOf = (goal?: SalesGoal) => goal?.monthlyAmounts?.length === 12 ? [...goal.monthlyAmounts] : Array.from({ length: 12 }, () => (goal?.amount ?? 0) / 12)
+
+/** Meta do recorte, mês a mês: uma empresa ou a soma das empresas pedidas. */
+export function goalOf(state: ErpState, tenantId: string, companyIds: string[], year: number) {
+  const goals = state.salesGoals.filter(entry => entry.tenantId === tenantId && entry.year === year && companyIds.includes(entry.companyId))
+  const months = Array.from({ length: 12 }, (_, index) => goals.reduce((sum, goal) => sum + monthsOf(goal)[index], 0))
+  return { goals, months, total: months.reduce((sum, value) => sum + value, 0), pending: goals.filter(goal => !goal.approvedBy) }
+}
+
+/**
+ * Grava a meta. Com uma empresa, a meta é dela. Com "Todas as empresas" (companyId vazio), cada mês aberto é dividido
+ * igualmente entre as empresas ativas e a meta de "Todas" é a soma. Mês que já passou não muda. A meta segue para aprovação.
+ */
+export function saveSalesGoal(state: ErpState, tenantId: string, companyId: string, year: number, months: number[], actor: string, on = today()) {
   const frozen = frozenMonths(year, on)
   if (frozen >= 12) throw new DomainError('O ano já passou: a meta fica congelada')
-  const current = state.salesGoals.find(entry => entry.tenantId === tenantId && entry.year === year)
-  const before = current?.monthlyAmounts ?? (current ? Array.from({ length: 12 }, () => current.amount / 12) : Array.from({ length: 12 }, () => 0))
+  if (months.length !== 12 || months.some(value => !(value >= 0))) throw new DomainError('Informe a meta dos doze meses')
+  if (!(months.reduce((sum, value) => sum + value, 0) > 0)) throw new DomainError('Informe a meta anual')
+  const companies = companyId ? [companyId] : activeCompanies(state, tenantId).map(entry => entry.id)
+  if (!companies.length) throw new DomainError('Cadastre uma empresa ativa antes de definir a meta')
+  const before = goalOf(state, tenantId, companies, year).months
   if (months.slice(0, frozen).some((value, index) => Math.round(value) !== Math.round(before[index] ?? 0))) throw new DomainError('Mês que já passou fica congelado')
-  return setSalesGoal(state, tenantId, year, months.reduce((sum, value) => sum + value, 0), months, actor)
+  if (companyId) return [setSalesGoal(state, tenantId, companyId, year, months.reduce((sum, value) => sum + value, 0), months, actor)]
+  const share = companies.map((id, position) => {
+    const own = monthsOf(state.salesGoals.find(entry => entry.tenantId === tenantId && entry.companyId === id && entry.year === year))
+    return own.map((value, index) => {
+      if (index < frozen) return value
+      const base = Math.floor(Math.round(months[index]) / companies.length)
+      return position === companies.length - 1 ? Math.round(months[index]) - base * (companies.length - 1) : base
+    })
+  })
+  return companies.flatMap((id, position) => {
+    const total = share[position].reduce((sum, value) => sum + value, 0)
+    return total > 0 ? [setSalesGoal(state, tenantId, id, year, total, share[position], actor)] : []
+  })
+}
+
+/** Aprova as metas pendentes do recorte. Quem gravou uma meta não a aprova. */
+export function approveSalesGoals(state: ErpState, tenantId: string, companyIds: string[], year: number, actor: string) {
+  const { pending } = goalOf(state, tenantId, companyIds, year)
+  if (!pending.length) throw new DomainError('Não há meta aguardando aprovação neste recorte')
+  if (pending.some(goal => goal.savedBy === actor)) throw new DomainError('Quem gravou a meta não a aprova')
+  return pending.map(goal => approveSalesGoal(state, tenantId, goal.companyId, year, actor))
 }
 
 /* ---------- Minhas tarefas ---------- */
 
-export type TaskSituation = 'Vencida' | 'Hoje' | 'A vencer' | 'Concluída' | 'Entregue' | 'Devolvida' | 'Em andamento'
+export type TaskSituation = 'Vencida' | 'Hoje' | 'A vencer' | 'Concluída' | 'Entregue' | 'Devolvida'
 export type TaskKind = 'ação' | 'demanda' | 'PAP' | 'projeto'
 
 export interface TaskRow {
@@ -289,6 +345,8 @@ export interface TaskRow {
   situation: TaskSituation
   returnReason?: string
   effortId?: string
+  /** Situação no módulo dono (demanda, PAP, avaliação de projeto). */
+  status?: string
 }
 
 const byDate = (due: string, on: string): TaskSituation => due < on ? 'Vencida' : due === on ? 'Hoje' : 'A vencer'
@@ -315,64 +373,250 @@ export function taskRows(state: ErpState, opportunities: Opportunity[], ownerId:
       })
     }
   }
-  const ids = new Map(opportunities.map(entry => [entry.id, entry]))
-  for (const demand of state.demands.filter(entry => entry.origin === 'Oportunidade' && entry.originId && ids.has(entry.originId) && entry.status !== 'Cancelada')) {
-    const opportunity = ids.get(demand.originId!)!
-    if (ownerId && opportunity.ownerId !== ownerId) continue
-    rows.push({
-      key: demand.id, kind: 'demanda', source: demand.id, opportunity, title: demand.description, type: 'Demanda', responsible: demand.assigneeRole,
-      due: demand.neededBy, situation: demand.status === 'Atendida' ? 'Entregue' : demand.status === 'Em atendimento' ? 'Em andamento' : byDate(demand.neededBy, on),
-    })
-  }
-  for (const change of state.engineeringChanges.filter(entry => entry.opportunityId && ids.has(entry.opportunityId) && entry.stage !== 'Recusada')) {
-    const opportunity = ids.get(change.opportunityId!)!
-    if (ownerId && opportunity.ownerId !== ownerId) continue
-    rows.push({
-      key: change.id, kind: 'PAP', source: change.id, opportunity, title: change.title, type: 'PAP', responsible: 'Engenharia', due: change.effectiveDate,
-      situation: change.stage === 'Implementada' ? 'Entregue' : 'Em andamento',
-    })
-  }
-  for (const project of state.projects.filter(entry => entry.opportunityId && ids.has(entry.opportunityId) && entry.status !== 'Cancelado')) {
-    const opportunity = ids.get(project.opportunityId!)!
-    if (ownerId && opportunity.ownerId !== ownerId) continue
-    rows.push({
-      key: project.id, kind: 'projeto', source: project.id, opportunity, title: project.name, type: 'Projeto', responsible: userName(project.ownerId), due: project.endDate,
-      situation: project.status === 'Concluído' ? 'Entregue' : 'Em andamento',
-    })
+  for (const row of externalActions(state, opportunities, on)) {
+    if (ownerId && row.opportunity.ownerId !== ownerId) continue
+    rows.push(row)
   }
   return rows.sort((a, b) => a.due.localeCompare(b.due))
 }
 
-/** PAP pedido numa ação da oportunidade: título e prazo próprios. A Engenharia conduz a mudança. */
+/**
+ * O que a oportunidade pediu a outro módulo: demanda (Suprimentos), PAP (Engenharia) e avaliação de projeto (Gestão).
+ * O código, o prazo e a situação vêm do módulo dono; a oportunidade só acompanha.
+ */
+export function externalActions(state: ErpState, opportunities: Opportunity[], on = today()): TaskRow[] {
+  const ids = new Map(opportunities.map(entry => [entry.id, entry]))
+  const rows: TaskRow[] = []
+  for (const demand of state.demands.filter(entry => entry.origin === 'Oportunidade' && entry.originId && ids.has(entry.originId) && entry.status !== 'Cancelada')) {
+    rows.push({
+      key: demand.id, kind: 'demanda', source: demand.id, opportunity: ids.get(demand.originId!)!, title: demand.description, type: 'Demanda', responsible: demand.assigneeRole,
+      due: demand.neededBy, situation: demand.status === 'Atendida' ? 'Entregue' : byDate(demand.neededBy, on), status: demand.status,
+    })
+  }
+  for (const pap of (state.revisionRequests ?? []).filter(entry => entry.opportunityId && ids.has(entry.opportunityId))) {
+    const change = pap.changeId ? state.engineeringChanges.find(entry => entry.id === pap.changeId) : undefined
+    const status = pap.status === 'Recusado' ? `Recusado: ${pap.refusal ?? ''}` : change && pap.status === 'Em andamento' ? `Em andamento · ${change.id} ${change.stage.toLowerCase()}` : pap.status
+    rows.push({
+      key: pap.id, kind: 'PAP', source: pap.id, opportunity: ids.get(pap.opportunityId!)!, title: pap.title, type: 'PAP', responsible: 'Engenharia', due: pap.deadline,
+      situation: pap.status === 'Concluído' ? 'Entregue' : pap.status === 'Recusado' ? 'Concluída' : byDate(pap.deadline, on), status,
+    })
+  }
+  for (const request of state.projectRequests.filter(entry => ids.has(entry.opportunityId) && entry.status !== 'Recusada')) {
+    const project = request.projectId ? state.projects.find(entry => entry.id === request.projectId) : undefined
+    rows.push({
+      key: request.id, kind: 'projeto', source: request.id, opportunity: ids.get(request.opportunityId)!, title: request.title, type: 'Projeto', responsible: 'Gestão', due: request.deadline,
+      situation: project?.status === 'Concluído' ? 'Entregue' : byDate(request.deadline, on), status: project ? `${request.status} · ${project.id}` : request.status,
+    })
+  }
+  for (const project of state.projects.filter(entry => entry.opportunityId && ids.has(entry.opportunityId) && entry.status !== 'Cancelado' && !state.projectRequests.some(request => request.projectId === entry.id))) {
+    rows.push({
+      key: project.id, kind: 'projeto', source: project.id, opportunity: ids.get(project.opportunityId!)!, title: project.name, type: 'Projeto',
+      responsible: state.users.find(entry => entry.id === project.ownerId)?.name ?? 'Projetos', due: project.endDate,
+      situation: project.status === 'Concluído' ? 'Entregue' : byDate(project.endDate, on), status: project.status,
+    })
+  }
+  return rows
+}
+
+/** Uma linha de Minhas tarefas: ação do CRM, pedido a outro módulo ou tarefa de outra área. */
+export interface MyTask {
+  key: string
+  source: string
+  entity: string
+  title: string
+  type: string
+  responsible: string
+  due: string
+  situation: TaskSituation
+  /** Ação do CRM em aberto: conclui com evidência. */
+  complete?: { opportunityId: string; activityId: string }
+  /** Registro devolvido pela supervisão: corrige e reenvia. */
+  correct?: { effortId: string; note: string; reason: string }
+  /** Ciente de alerta de orçamento. */
+  acknowledge?: string
+  to?: string
+  record?: { kind: string; id: string }
+}
+
+export type TaskTab = 'fazer' | 'demandas' | 'concluidas' | 'ajustes'
+const CLOSED: TaskSituation[] = ['Concluída', 'Entregue']
+
+/**
+ * Minhas tarefas: tudo o que é da pessoa ou do perfil dela, de qualquer área. Admin e Gestor veem todas.
+ * As ações do CRM vêm das oportunidades; as das outras áreas, de `tasksForRole`.
+ */
+export function myTasks(state: ErpState, viewer: { role: Role; userId: string; tenantId: string }, on = today()): MyTask[] {
+  const seller = hasFullAccess(viewer.role) ? '' : viewer.userId
+  const opportunities = state.opportunities.filter(entry => (entry.tenantId ?? viewer.tenantId) === viewer.tenantId)
+  const partner = (id: string) => state.partners.find(entry => entry.id === id)?.name ?? id
+  const rows: MyTask[] = []
+  const account = state.users.find(entry => entry.id === viewer.userId)
+  const person = state.persons.find(entry => entry.id === account?.personId && entry.tenantId === viewer.tenantId)
+  const gaps = person ? missingProfile(person) : []
+  if (person && gaps.length) {
+    rows.push({ key: 'cadastro', source: 'Cadastro', entity: person.fullName, title: `Complete seus dados cadastrais: ${gaps.join(', ')}`, type: 'Cadastro', responsible: account?.name ?? person.fullName, due: on, situation: 'Hoje', to: `/pessoas/pessoa/${person.id}?aba=dados` })
+  }
+  for (const row of taskRows(state, opportunities, seller, on)) {
+    const closed = !opportunityIsOpen(row.opportunity)
+    if (row.kind === 'ação' && !row.activity?.done && closed && row.situation !== 'Devolvida') continue
+    const record = row.effortId ? state.effortRecords.find(entry => entry.id === row.effortId) : undefined
+    rows.push({
+      key: row.key, source: row.source, entity: partner(row.opportunity.partnerId), title: row.title, type: row.type, responsible: row.responsible, due: row.due, situation: row.situation,
+      to: `/crm/oportunidade/${row.opportunity.id}`,
+      complete: row.kind === 'ação' && row.activity && !row.activity.done && row.situation !== 'Devolvida' ? { opportunityId: row.opportunity.id, activityId: row.activity.id } : undefined,
+      correct: record && record.ownerId === viewer.userId ? { effortId: record.id, note: record.note, reason: record.reason ?? '' } : undefined,
+    })
+  }
+  for (const entry of opportunities.filter(opportunityIsOpen).filter(item => !seller || item.ownerId === seller)) {
+    if (pendencyOf(entry, on) === 'Sem próxima ação') rows.push({ key: `next-${entry.id}`, source: entry.id, entity: partner(entry.partnerId), title: 'Definir a próxima ação', type: 'Tarefa', responsible: state.users.find(user => user.id === entry.ownerId)?.name ?? 'Comercial', due: on, situation: 'Hoje', to: `/crm/oportunidade/${entry.id}` })
+  }
+  for (const task of tasksForRole(state, viewer.role, viewer.userId)) {
+    rows.push({
+      key: `area-${task.id}`, source: task.source, entity: task.entity, title: task.title, type: task.type, responsible: task.responsible, due: task.due ?? '',
+      situation: task.due ? byDate(task.due, on) : 'A vencer', to: task.to, record: task.record, acknowledge: task.action === 'ciente' ? task.id : undefined,
+    })
+  }
+  return rows.sort((a, b) => !a.due ? 1 : !b.due ? -1 : a.due.localeCompare(b.due))
+}
+
+const tabOf = (task: MyTask): TaskTab[] => task.situation === 'Devolvida' ? ['ajustes'] : CLOSED.includes(task.situation) ? ['concluidas'] : task.type === 'Demanda' ? ['fazer', 'demandas'] : ['fazer']
+
+/** Contagem dos cartões e das abas. `pendentes` é o número do botão Minhas tarefas. */
+export function taskSummary(tasks: MyTask[]) {
+  const open = tasks.filter(task => tabOf(task).includes('fazer'))
+  return {
+    pendentes: open.length,
+    paraHoje: open.filter(task => task.situation === 'Hoje').length,
+    vencidas: open.filter(task => task.situation === 'Vencida').length,
+    demandas: tasks.filter(task => tabOf(task).includes('demandas')).length,
+    concluidas: tasks.filter(task => tabOf(task).includes('concluidas')).length,
+    devolvidos: tasks.filter(task => tabOf(task).includes('ajustes')).length,
+  }
+}
+
+export function filterTasks(tasks: MyTask[], tab: TaskTab, type = 'Todas') {
+  return tasks.filter(task => tabOf(task).includes(tab) && (type === 'Todas' || task.type === type))
+}
+
+/**
+ * PAP pedido numa ação da oportunidade: vira um pedido de revisão Em avaliação na Engenharia (Revisões), com origem
+ * "Oportunidade comercial". É o mesmo fluxo de qualquer PAP: aceito, abre a mudança de engenharia. A ação no CRM acompanha.
+ */
 export function requestPap(state: ErpState, opportunityId: string, input: { title: string; deadline: string }, actor: string) {
-  if (input.title.trim().length < 5) throw new DomainError('Dê um título ao PAP, com ao menos 5 letras')
+  const opportunity = state.opportunities.find(entry => entry.id === opportunityId)
+  if (!opportunity) throw new DomainError('Oportunidade não encontrada')
+  if (!opportunityIsOpen(opportunity)) throw new DomainError('Oportunidade encerrada não pede revisão')
+  if (!input.title.trim()) throw new DomainError('Informe o título do PAP')
   if (!input.deadline || input.deadline < today()) throw new DomainError('Informe um prazo a partir de hoje')
-  const change = requestChangeForOpportunity(state, opportunityId, actor)
-  change.title = input.title.trim()
-  change.effectiveDate = input.deadline
-  return change
+  const pap = createRevisionRequest(state, {
+    origin: 'Oportunidade comercial', originCode: opportunity.id, opportunityId: opportunity.id, title: input.title, deadline: input.deadline,
+  }, actor, opportunity.tenantId)
+  log(state, 'CRM', actor, `${pap.id} pedido a partir da oportunidade`, undefined, opportunityId)
+  return pap
+}
+
+/**
+ * Projeto pedido numa ação da oportunidade: vira uma solicitação de avaliação para a Gestão (PRJ-0001, Em análise).
+ * O projeto só nasce em Projetos se a Gestão aprovar.
+ */
+export function requestProjectEvaluation(state: ErpState, opportunityId: string, input: { title: string; deadline: string }, actor: string) {
+  const opportunity = state.opportunities.find(entry => entry.id === opportunityId)
+  if (!opportunity) throw new DomainError('Oportunidade não encontrada')
+  if (!opportunityIsOpen(opportunity)) throw new DomainError('Oportunidade encerrada')
+  if (!input.title.trim()) throw new DomainError('Informe o título do projeto')
+  if (!input.deadline || input.deadline < today()) throw new DomainError('Informe um prazo a partir de hoje')
+  const request: ProjectRequest = {
+    id: `PRJ-${String(state.counters.PRJA = (state.counters.PRJA ?? 0) + 1).padStart(4, '0')}`, tenantId: opportunity.tenantId ?? DEFAULT_TENANT,
+    opportunityId, title: input.title.trim(), deadline: input.deadline, status: 'Em análise', requestedBy: actor, requestedAt: now(),
+  }
+  state.projectRequests.unshift(request)
+  log(state, 'CRM', actor, `Avaliação de projeto solicitada à Gestão: ${request.id} · ${request.title}`, undefined, opportunityId)
+  log(state, 'Projetos', actor, `${request.id} aguardando avaliação: ${request.title} (${opportunityId})`, undefined, request.id)
+  return request
+}
+
+/** A Gestão decide a avaliação. Aprovar cria o projeto ligado à oportunidade; recusar pede o motivo. Quem pediu não decide. */
+export function decideProjectRequest(state: ErpState, id: string, decision: 'Aprovada' | 'Recusada', note: string, ownerId: string, actor: string) {
+  const request = state.projectRequests.find(entry => entry.id === id)
+  if (!request) throw new DomainError('Solicitação não encontrada')
+  if (request.status !== 'Em análise') throw new DomainError('A solicitação já foi decidida')
+  if (request.requestedBy === actor) throw new DomainError('Quem pediu a avaliação não decide sobre ela')
+  if (decision === 'Recusada' && note.trim().length < 3) throw new DomainError('Informe o motivo da recusa')
+  Object.assign(request, { status: decision, decidedBy: actor, decidedAt: now(), decisionNote: note.trim() || undefined })
+  if (decision === 'Aprovada') {
+    const opportunity = state.opportunities.find(entry => entry.id === request.opportunityId)
+    const project = createProject(state, {
+      name: request.title, kind: 'Cliente', ownerId, startDate: today(), endDate: request.deadline < today() ? today() : request.deadline,
+      partnerId: opportunity?.partnerId, opportunityId: request.opportunityId, description: `Aprovado pela Gestão a partir de ${request.id}.`,
+    }, actor)
+    request.projectId = project.id
+  }
+  log(state, 'Projetos', actor, `${request.id} ${decision.toLowerCase()}${note.trim() ? `: ${note.trim()}` : ''}`, undefined, request.id)
+  return request
+}
+
+/** Itens do catálogo de venda (produto vendável com preço ou serviço vendável) para a Demanda da oportunidade. */
+export function demandCatalog(state: ErpState) {
+  const products = state.items.filter(item => sellable(item)).map(item => ({ key: `item:${item.id}`, itemId: item.id, serviceId: undefined as string | undefined, label: `${item.code} · ${item.name}`, unit: item.unit, price: listPrice(item) }))
+  const services = state.services.filter(entry => entry.sellable && entry.status === 'Ativo').map(service => ({ key: `service:${service.id}`, itemId: undefined as string | undefined, serviceId: service.id, label: `${service.code} · ${service.name}`, unit: service.unit, price: service.price }))
+  return [...products, ...services].filter(entry => entry.price > 0)
+}
+
+/** Demanda pedida na oportunidade: produto ou serviço do catálogo de venda, quantidade e entrega. Vai a Suprimentos. */
+export function requestOpportunityDemand(state: ErpState, opportunityId: string, input: { key: string; quantity: number; deadline: string; notes?: string }, actor: string) {
+  const opportunity = state.opportunities.find(entry => entry.id === opportunityId)
+  if (!opportunity) throw new DomainError('Oportunidade não encontrada')
+  if (!opportunityIsOpen(opportunity)) throw new DomainError('Oportunidade encerrada')
+  const choice = demandCatalog(state).find(entry => entry.key === input.key)
+  if (!choice) throw new DomainError('Escolha um produto ou serviço do catálogo de venda')
+  if (!(input.quantity >= 1)) throw new DomainError('Informe a quantidade')
+  if (!input.deadline || input.deadline < today()) throw new DomainError('Informe a entrega a partir de hoje')
+  return createDemand(state, {
+    kind: choice.itemId ? 'Material' : 'Serviço', itemId: choice.itemId, serviceId: choice.serviceId, description: choice.label.split(' · ').slice(1).join(' · ') || choice.label,
+    quantity: input.quantity, origin: 'Oportunidade', originId: opportunityId, neededBy: input.deadline, priority: 'Normal', assigneeRole: 'Compras',
+    notes: input.notes?.trim() || undefined, unitPrice: choice.price,
+  }, actor)
+}
+
+/** CAC da oportunidade: soma de quantidade × preço unitário das demandas pedidas nela. */
+export function opportunityCac(state: ErpState, opportunityId: string) {
+  const demands = state.demands.filter(entry => entry.origin === 'Oportunidade' && entry.originId === opportunityId && entry.status !== 'Cancelada')
+  return { total: demands.reduce((sum, entry) => sum + entry.quantity * (entry.unitPrice ?? 0), 0), count: demands.length }
 }
 
 /* ---------- Clientes ---------- */
 
 const VERTICAL_HINTS: [RegExp, string][] = [
   [/miner|extra[çc][ãa]o de min/i, 'Mineração'],
+  [/sider|a[çc]o|metalurg/i, 'Siderurgia'],
+  [/celulose|papel/i, 'Papel e celulose'],
+  [/florest|madeira|silvic/i, 'Florestal'],
+  [/sa[úu]de|hospital|m[ée]dic|farmac/i, 'Saúde'],
   [/transporte|log[íi]stic|armazen/i, 'Logística'],
-  [/ve[íi]cul|automot|autope[çc]/i, 'Automotivo'],
-  [/farmac|medicament/i, 'Farmacêutico'],
-  [/energia|el[ée]tric/i, 'Energia'],
-  [/agr[íi]c|agro|pecu[áa]r|cultivo|cria[çc][ãa]o de/i, 'Agro'],
-  [/varejista|supermercado/i, 'Varejo'],
+  [/agr[íi]c|agro|pecu[áa]r|cultivo|cria[çc][ãa]o de/i, 'Agronegócio'],
   [/fabrica[çc][ãa]o|ind[úu]stria/i, 'Indústria'],
 ]
 
 /** Segmento sugerido pela atividade principal da Receita. Sem palavra conhecida, fica em branco para a pessoa escolher. */
 export const suggestVertical = (activity?: string) => VERTICAL_HINTS.find(([pattern]) => pattern.test(activity ?? ''))?.[1] ?? ''
 
-/** Ticket médio: média dos pedidos do cliente que já têm nota fiscal. Sem nota, não há ticket. */
+const APPROVED_STAGES: SalesStage[] = ['Aprovada', 'Em planejamento', 'Em produção', 'Expedição', 'Faturada']
+
+/**
+ * Relação do cliente: as propostas (cada versão enviada) e os pedidos, que são as propostas já aprovadas (Aprovada em diante),
+ * com a nota vinculada. Pedido do Omie sem proposta entra entre os pedidos.
+ */
+export function clientRelation(state: ErpState, partnerId: string) {
+  const rows = commercialProposals(state).filter(row => row.partnerId === partnerId)
+  const proposals = rows.filter(row => row.proposal)
+  const orders = rows.filter(row => APPROVED_STAGES.includes(row.stage)).map(row => ({ ...row, invoice: row.proposal ? proposalInvoice(state, row.proposal) : invoiceOf(state, row.order?.id) }))
+  return { proposals, orders }
+}
+
+/** Ticket médio: média das propostas aprovadas do cliente que já têm nota fiscal. Sem nota, não há ticket. */
 export function averageTicket(state: ErpState, partnerId: string) {
-  const invoiced = state.salesOrders.filter(order => order.customerId === partnerId && !order.cancelledAt && !!invoiceOf(state, order.id))
-  return invoiced.length ? invoiced.reduce((sum, order) => sum + order.value, 0) / invoiced.length : null
+  const invoiced = clientRelation(state, partnerId).orders.filter(row => !!row.invoice)
+  return { value: invoiced.length ? invoiced.reduce((sum, row) => sum + row.value, 0) / invoiced.length : null, count: invoiced.length }
 }
 
 export const opportunityLife = (entry: Pick<Opportunity, 'stage'>) => opportunityIsWon(entry) ? 'Ganho' : entry.stage === 'Perdido' ? 'Perdido' : 'Em andamento'
@@ -386,28 +630,32 @@ export interface NewClientInput {
   contactName: string
   email: string
   phone: string
-  partnershipTenantId: string
+  /** Empresa do cadastro interno que atende o cliente (Parceria). */
+  companyId: string
   vertical?: string
   address?: { line: string; number?: string; district?: string; zip?: string; city: string; state: string }
   forceDuplicate?: boolean
 }
 
-/** Novo cliente pelo Comercial: tipo, documento e contato principal. Quem cadastra fica como vendedor da carteira, se tiver vínculo comercial. */
+/**
+ * Novo cliente pelo Comercial: tipo, documento, nome e contato principal. A consulta do CNPJ só preenche;
+ * sem retorno, a pessoa jurídica é salva com o nome digitado. Quem cadastra fica como vendedor da carteira, se tiver vínculo comercial.
+ */
 export function createClient(state: ErpState, input: NewClientInput, ownerId: string, actor: string, on = today()): BusinessPartner {
   const digits = input.document.replace(/\D/g, '')
   if (digits.length !== (input.personType === 'Física' ? 11 : 14)) throw new DomainError(input.personType === 'Física' ? 'Informe o CPF' : 'Informe o CNPJ')
-  if (!input.legalName.trim()) throw new DomainError(input.personType === 'Física' ? 'Informe o nome' : 'Consulte o CNPJ para trazer a razão social')
+  if (!input.legalName.trim()) throw new DomainError(input.personType === 'Física' ? 'Informe o nome' : 'Informe a razão social')
   if (!input.contactName.trim()) throw new DomainError('Informe o contato principal')
   const email = input.email.trim()
   const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
   if (!emailOk && input.phone.replace(/\D/g, '').length < 10) throw new DomainError('Informe um e-mail válido ou um telefone com DDD')
-  if (!state.tenants.some(entry => entry.id === input.partnershipTenantId)) throw new DomainError('Escolha a parceria')
+  if (!activeCompanies(state).some(entry => entry.id === input.companyId)) throw new DomainError('Escolha a parceria')
   const partner = createPartner(state, {
     personType: input.personType, legalName: input.legalName, tradeName: input.tradeName ?? '', document: input.document, roles: ['Cliente'],
     contacts: [{ name: input.contactName, duty: 'Contato principal', email: emailOk ? email : '', phone: input.phone.trim() }],
     addresses: input.address ? [{ purpose: 'Sede', ...input.address }] : [], vertical: input.vertical, forceDuplicate: input.forceDuplicate,
   }, actor)
-  partner.partnershipTenantId = input.partnershipTenantId
+  partner.companyId = input.companyId
   partner.origin = 'Comercial'
   if (state.sellerLinks.some(entry => entry.userId === ownerId) && !currentOwnerOf(partner)) assignPartnerOwner(state, partner.id, ownerId, on, actor)
   return partner

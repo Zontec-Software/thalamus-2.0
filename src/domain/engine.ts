@@ -1,11 +1,13 @@
 import type {
   AccessProfile, AccessRevocation, Asset, Assignment, Budget, BudgetAlert, BudgetCategory, BudgetEntry, BudgetException, BudgetGroupDef, BudgetSimulation, BusinessPartner, Candidate, CandidateBriefing, Customer, Demand, Downtime, Company, Employment, EngineeringChange, FiscalRule, FlowEvent, FlowStage, Functionality, Interview, Item, ItemClass, ItemModel, JobCatalog, JobLevel, JobOpening, JobPosition, WorkShift, Offboarding, OmieConnection, PeopleChecklist, PerformanceReview, Person, Application, SelectionReview,
-  MachineState, MaintenanceOrder, NonConformity, Opportunity, OpMaterial, Operation, PriceTable, ProductRevision, ProductionOrder, Project, SalesGoal,
+  MachineState, MaintenanceOrder, NonConformity, Opportunity, OpMaterial, Operation, PriceTable, ProductRevision, ProductionOrder, Project, ProjectRequest, SalesGoal,
   OmieCategory, OmiePayment, Proposal, PurchaseOrder, Requisition, RequisitionStatus, Resource, SalesOrder, SalesOrderStatus, Sector, ServiceCatalogItem,
   ShopAlert, StockMovement, SupplierHomologation, SyncLog, TechnicalServiceOrder, Tenant, User, UserProfileAssignment,
+  ProductionSector, ProductionSubsector, ProductionStage,
+  CancelledProductionOrder, PlanningReservation, ProductionArea, StockProductionRequest, InspectionRecord, Dispatch,
   DirectoryAccount, WorkspaceConnection,
-  ChannelCase, EffortRecord, EffortRule, SaleInvoice, SellerLink,
-  AssetInventory, AssetMovement, Facility, OmieEntity, OmieEntitySource, Receipt, RegistryEntry, RentalContract, Training, Warranty, WarrantyPolicy,
+  ChannelCase, EffortRecord, EffortRule, LegacyImportIssue, SaleInvoice, SellerLink,
+  AssetInventory, AssetMovement, Facility, OmieEntity, OmieEntitySource, Receipt, RegistryEntry, RentalContract, RevisionRequest, Training, Warranty, WarrantyPolicy,
 } from '../types/domain'
 
 export interface ErpState {
@@ -40,17 +42,31 @@ export interface ErpState {
   salesOrders: SalesOrder[]
   omieQueue: SalesOrder[]
   productionOrders: ProductionOrder[]
+  /** Planejamento: OPs canceladas, reservas de produto acabado, produção para estoque e áreas de produção com pessoas. */
+  cancelledProductionOrders: CancelledProductionOrder[]
+  planningReservations: PlanningReservation[]
+  stockProductionRequests: StockProductionRequest[]
+  productionAreas: ProductionArea[]
   requisitions: Requisition[]
   movements: StockMovement[]
   downtimes: Downtime[]
   nonConformities: NonConformity[]
+  /** Qualidade: inspeções inicial e final das OPs de montagem. Expedição: embarques (embalagem, coleta e nota do Omie). */
+  inspections: InspectionRecord[]
+  dispatches: Dispatch[]
   maintenanceOrders: MaintenanceOrder[]
   alerts: ShopAlert[]
   events: FlowEvent[]
   syncLogs: SyncLog[]
   productRevisions: ProductRevision[]
   engineeringChanges: EngineeringChange[]
+  /** Pedidos e registros de revisão (PAP) da Engenharia. */
+  revisionRequests: RevisionRequest[]
   services: ServiceCatalogItem[]
+  /** Definições de produção da Engenharia (Estruturação). Não são os setores de Pessoas nem os postos. */
+  productionSectors: ProductionSector[]
+  productionSubsectors: ProductionSubsector[]
+  productionStages: ProductionStage[]
   demands: Demand[]
   purchaseOrders: PurchaseOrder[]
   opportunities: Opportunity[]
@@ -60,9 +76,12 @@ export interface ErpState {
   effortRecords: EffortRecord[]
   saleInvoices: SaleInvoice[]
   channelCases: ChannelCase[]
+  /** Pendências da importação do CRM anterior (oportunidade sem vendedor). */
+  legacyImportIssues: LegacyImportIssue[]
   proposals: Proposal[]
   technicalServiceOrders: TechnicalServiceOrder[]
   projects: Project[]
+  projectRequests: ProjectRequest[]
   budgetCategories: BudgetCategory[]
   budgetGroups: BudgetGroupDef[]
   budgets: Budget[]
@@ -112,6 +131,17 @@ const SYNC_ENTITY: Record<string, OmieEntity> = {
 export function companyOf(state: Pick<ErpState, 'companies'>, tenantId = DEFAULT_TENANT, companyId?: string): Company | undefined {
   if (companyId) return state.companies.find(entry => entry.tenantId === tenantId && entry.id === companyId)
   return state.companies.find(entry => entry.tenantId === tenantId && entry.isDefault && entry.status === 'Ativa')
+}
+
+/** Empresas ativas do tenant, a padrão primeiro. "Todas as empresas" é a soma delas. */
+export function activeCompanies(state: Pick<ErpState, 'companies'>, tenantId = DEFAULT_TENANT): Company[] {
+  return state.companies.filter(entry => entry.tenantId === tenantId && entry.status === 'Ativa')
+    .sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.id.localeCompare(b.id))
+}
+
+/** Empresa do registro, ou a padrão quando ele não carrega empresa. Devolve o id; vazio sem empresa cadastrada. */
+export function companyIdOf(state: Pick<ErpState, 'companies'>, record: { companyId?: string } | undefined, tenantId = DEFAULT_TENANT): string {
+  return record?.companyId ?? companyOf(state, tenantId)?.id ?? ''
 }
 
 /** Conexão Omie da empresa do registro. É ela que decide para qual conta Omie o documento vai. */
@@ -232,7 +262,7 @@ export function addSyncLog(state: ErpState, entry: Omit<SyncLog, 'id' | 'at'>, t
   return record
 }
 
-function addMovement(state: ErpState, itemId: string, type: StockMovement['type'], quantity: number, reference: string, lots?: string) {
+export function addMovement(state: ErpState, itemId: string, type: StockMovement['type'], quantity: number, reference: string, lots?: string) {
   state.movements.unshift({ id: nextId(state, 'MV'), itemId, type, quantity: round(quantity), reference, at: now(), lots })
 }
 
@@ -240,23 +270,19 @@ function addMovement(state: ErpState, itemId: string, type: StockMovement['type'
 
 export type ItemUse = 'venda' | 'compra' | 'produção' | 'consumo'
 
-/** Em criação e homologação não entram em transação; bloqueado também não; obsoleto só consome o saldo que sobrou. */
+/** Só produto Ativo entra em transação. A revisão aberta não tira a versão publicada de uso. */
 export function assertUsable(item: Item, use: ItemUse) {
   const catalog = item.catalog
   if (!catalog) return
   if (catalog.deletedAt) throw new DomainError(`${item.code} foi excluído do cadastro`)
   const life = catalog.lifecycle
-  if (life === 'Ativo' || life === 'Alteração pendente' || life === 'Inativação pendente') {
+  if (life === 'Ativo') {
     if (use === 'venda' && catalog.nature === 'Imobilizado') throw new DomainError(`${item.code} é imobilizado e não é vendido`)
     if (use === 'compra' && (catalog.nature === 'Serviço' || catalog.nature === 'Kit virtual')) throw new DomainError(`${item.code} não é comprado como material`)
     return
   }
-  if (life === 'Obsoleto' && use === 'consumo') return
-  const reason: Record<string, string> = {
-    'Em criação': 'ainda está em criação', 'Em homologação': 'ainda está em análise', Bloqueado: 'está bloqueado',
-    Obsoleto: 'está obsoleto: só o saldo restante pode ser consumido', Inativo: 'está inativo',
-  }
-  throw new DomainError(`${item.code} ${reason[life]} e não entra em ${use}`)
+  const reason = life === 'Inativo' ? 'está inativo' : 'ainda está em criação'
+  throw new DomainError(`${item.code} ${reason} e não entra em ${use}`)
 }
 
 /* ---------- Lotes, FEFO e saldo ---------- */
@@ -300,11 +326,31 @@ export function receiveStock(state: ErpState, item: Item, quantity: number, refe
 /* ---------- Estoque e reservas ---------- */
 
 export function reservedQty(state: ErpState, itemId: string): number {
-  return round(state.productionOrders
+  const forOps = state.productionOrders
     .filter(op => op.status !== 'Concluída')
     .flatMap(op => op.materials)
     .filter(line => line.itemId === itemId && !line.picked)
-    .reduce((sum, line) => sum + line.reserved, 0))
+    .reduce((sum, line) => sum + line.reserved, 0)
+  return round(forOps + planningReservedQty(state, itemId))
+}
+
+/** A linha do pedido já saiu num embarque coletado. */
+export function lineCollected(state: Pick<ErpState, 'dispatches'>, lineId: string): boolean {
+  return (state.dispatches ?? []).some(dispatch => dispatch.collectedAt && dispatch.lines.some(line => line.lineId === lineId))
+}
+
+/**
+ * Produto acabado reservado no planejamento ou aprovado na qualidade para a linha do pedido.
+ * A reserva segura o saldo até a coleta; deixa de valer quando o pedido é cancelado ou a linha sai no embarque.
+ */
+export function planningReservedQty(state: ErpState, itemId: string, exceptLineId?: string): number {
+  return round((state.planningReservations ?? [])
+    .filter(entry => entry.itemId === itemId && entry.lineId !== exceptLineId)
+    .filter(entry => {
+      const order = entry.salesOrderId ? state.salesOrders.find(candidate => candidate.id === entry.salesOrderId) : undefined
+      return !order?.cancelledAt && !lineCollected(state, entry.lineId)
+    })
+    .reduce((sum, entry) => sum + entry.quantity, 0))
 }
 
 export function availableQty(state: ErpState, itemId: string): number {
@@ -383,7 +429,7 @@ export function createRequisition(state: ErpState, itemId: string, quantity: num
 
 type StepSource = Pick<Operation, 'id' | 'name' | 'resourceId' | 'minutesPerUnit' | 'instructions' | 'setupMinutes' | 'toolId' | 'firstPiece' | 'serviceId' | 'serviceInstructionVersion'>
 
-function toOperation(step: StepSource): Operation {
+export function toOperation(step: StepSource): Operation {
   const { id, name, resourceId, minutesPerUnit, instructions, setupMinutes, toolId, firstPiece, serviceId, serviceInstructionVersion } = step
   return { id, name, resourceId, minutesPerUnit, instructions: [...instructions], setupMinutes, toolId, firstPiece, serviceId, serviceInstructionVersion, status: 'Aguardando', good: 0, scrap: 0, accumulatedMs: 0 }
 }
@@ -442,6 +488,7 @@ export function applyDueRevisions(state: ErpState, date = today()) {
     for (const older of due.slice(1)) older.status = 'Substituída'
     if (item.currentRevisionId === current.id) continue
     if (current.lines) item.bom = current.lines.map(line => ({ ...line }))
+    item.kitServices = current.kitServices?.length ? current.kitServices.map(line => ({ ...line })) : undefined
     if (current.routing) item.routing = current.routing.map(step => ({ ...step, instructions: [...step.instructions] }))
     item.revision = current.code
     item.currentRevisionId = current.id
@@ -660,6 +707,7 @@ export function startOperation(state: ErpState, opId: string, operationId: strin
   operation.startedAt = now()
   operation.operator = operator
   operation.pauseReason = undefined
+  op.startedAt ??= now()
   if (op.status === 'Liberada') op.status = 'Em produção'
   log(state, 'Produção', operator, `${op.id} · ${operation.name} ${resumed ? 'retomada' : 'iniciada'} em ${resource.name}`, op.salesOrderId)
 }
@@ -749,6 +797,7 @@ export function finishOperation(state: ErpState, opId: string, operationId: stri
     }
     const lot = receiveStock(state, part, operation.good, op.id)
     op.status = 'Concluída'
+    op.completedAt = now()
     addMovement(state, part.id, 'Produção', operation.good, op.id, lot)
     log(state, 'Produção', operator, `${op.id} encerrada: ${operation.good} ${part.name} no estoque`, op.salesOrderId)
     allocate(state)
@@ -772,20 +821,42 @@ export function resolveAlert(state: ErpState, id: string, actor: string) {
 
 /* ---------- Qualidade ---------- */
 
+/**
+ * Aprovação final da OP de montagem: o produto entra no estoque e fica reservado para as linhas de pedido da OP.
+ * A abertura do embarque é da Expedição (domínio de expedição), que lê essa reserva.
+ */
 export function approveInspection(state: ErpState, opId: string, actor: string) {
   const op = getOp(state, opId)
   if (op.status !== 'Inspeção') throw new DomainError('OP não está aguardando inspeção')
   const product = getItem(state, op.itemId)
   op.status = 'Concluída'
+  op.completedAt = now()
   const lot = receiveStock(state, product, op.quantity, op.id)
   addMovement(state, product.id, 'Produção', op.quantity, op.id, lot)
-  log(state, 'Qualidade', actor, `${op.id} aprovada: ${op.quantity} ${product.name} liberados`, op.salesOrderId)
+  log(state, 'Qualidade', actor, `${op.id} aprovada: ${op.quantity} ${product.name} liberados`, op.salesOrderId, op.id)
+  reserveForOrderLines(state, op, actor)
+}
 
-  const order = getOrder(state, op.salesOrderId)
-  const assembly = state.productionOrders.filter(entry => entry.salesOrderId === order.id && entry.kind === 'Montagem')
-  if (assembly.every(entry => entry.status === 'Concluída') && !order.shipment) {
-    order.shipment = { status: 'Aguardando conferência', volumes: Math.ceil(order.quantity / 12), carrier: 'A definir' }
-    log(state, 'Expedição', 'Sistema', 'Pedido liberado para conferência e expedição', order.id)
+/** OP só de estoque não reserva; a do planejamento reserva o que fabricou para cada linha de pedido, a antiga para a linha do produto. */
+function reserveForOrderLines(state: ErpState, op: ProductionOrder, actor: string) {
+  const linesOf = (order: SalesOrder) => order.lines?.length ? order.lines : [{ itemId: order.itemId, quantity: order.quantity }]
+  const shares: { lineId: string; order: SalesOrder; quantity: number }[] = []
+  if (op.planLines?.length) {
+    for (const line of op.planLines) {
+      const order = state.salesOrders.find(entry => entry.id === line.salesOrderId)
+      if (order) shares.push({ lineId: line.lineId, order, quantity: line.produce })
+    }
+  } else {
+    const order = state.salesOrders.find(entry => entry.id === op.salesOrderId)
+    const index = order ? linesOf(order).findIndex(line => line.itemId === op.itemId) : -1
+    if (order && index >= 0) shares.push({ lineId: `${order.id}#${index}`, order, quantity: op.quantity })
+  }
+  for (const share of shares) {
+    const lineQuantity = linesOf(share.order)[Number(share.lineId.split('#')[1])]?.quantity ?? share.quantity
+    const current = state.planningReservations.find(entry => entry.lineId === share.lineId)
+    const quantity = round(Math.min(lineQuantity, (current?.quantity ?? 0) + share.quantity))
+    if (current) Object.assign(current, { quantity, at: now(), actor })
+    else state.planningReservations.push({ lineId: share.lineId, itemId: op.itemId, quantity, salesOrderId: share.order.id, at: now(), actor })
   }
 }
 
@@ -813,49 +884,7 @@ export function updateNonConformity(state: ErpState, id: string, status: NonConf
 }
 
 /* ---------- Expedição ---------- */
-
-export function confirmShipment(state: ErpState, orderId: string, volumes: number, carrier: string, actor: string) {
-  const order = getOrder(state, orderId)
-  if (order.shipment?.status !== 'Aguardando conferência') throw new DomainError('Pedido não está aguardando conferência')
-  if (volumes <= 0 || !carrier) throw new DomainError('Informe volumes e transportadora')
-  order.shipment.status = 'Conferido'
-  order.shipment.volumes = volumes
-  order.shipment.carrier = carrier
-  log(state, 'Expedição', actor, `Conferência concluída: ${volumes} volume(s) · ${carrier}`, order.id)
-}
-
-export function shipOrder(state: ErpState, orderId: string, actor: string) {
-  const order = getOrder(state, orderId)
-  if (order.shipment?.status !== 'Conferido') throw new DomainError('Confira os volumes antes de expedir')
-  const product = getItem(state, order.itemId)
-  const lots = consumeStock(state, product, order.quantity)
-  addMovement(state, product.id, 'Saída', order.quantity, order.id, lots)
-  for (const line of order.lines ?? []) {
-    if (!line.kitId || line.itemId === product.id) continue
-    const component = getItem(state, line.itemId)
-    if (component.catalog && component.catalog.nature !== 'Bem') continue
-    addMovement(state, component.id, 'Saída', line.quantity, order.id, consumeStock(state, component, line.quantity))
-  }
-  order.shipment.status = 'Expedido'
-  order.shipment.shippedAt = now()
-  const withoutOmie = omieBlock(state, 'Faturamento')
-  log(state, 'Expedição', actor, withoutOmie ? 'Carga expedida. A nota fiscal é emitida fora do Thalamus' : 'Carga expedida. Solicitação de faturamento enviada ao Omie', order.id)
-  return addSyncLog(state, { entity: 'Faturamento', reference: order.id, direction: 'Thalamus → Omie', status: 'pendente', message: 'Aguardando emissão da NF-e no Omie' })
-}
-
-export function invoiceOrder(state: ErpState, orderId: string, syncLogId?: string, invoice?: string) {
-  const order = getOrder(state, orderId)
-  if (order.shipment?.status !== 'Expedido' && order.shipment?.status !== 'Entregue') return
-  state.counters.NF = (state.counters.NF ?? 18420) + 1
-  if (order.shipment.status === 'Expedido') order.shipment.status = 'Faturado'
-  order.shipment.invoice = invoice ?? `NF-e ${state.counters.NF}`
-  const pending = state.syncLogs.find(entry => entry.id === syncLogId)
-  if (pending) {
-    pending.status = 'sincronizado'
-    pending.message = `${order.shipment.invoice} emitida e autorizada`
-  }
-  log(state, 'Faturamento', 'Integração Omie', `${order.shipment.invoice} emitida no Omie`, order.id)
-}
+/* Embalar, coletar e faturar moram no domínio de expedição (shipping.ts). Aqui fica o que o pedido inteiro lê. */
 
 /** Confirmação de entrega pelo cliente. Encerra o pedido e abre a garantia a partir desta data. */
 export function confirmDelivery(state: ErpState, orderId: string, receiver: string, actor: string) {
@@ -870,11 +899,12 @@ export function confirmDelivery(state: ErpState, orderId: string, receiver: stri
 }
 
 /** Situação do pedido na linguagem do Comercial. Derivada do fluxo, nunca digitada. */
-export function salesOrderStatus(_state: ErpState, order: SalesOrder): SalesOrderStatus {
+export function salesOrderStatus(state: ErpState, order: SalesOrder): SalesOrderStatus {
   if (order.cancelledAt) return 'Cancelado'
   const shipment = order.shipment?.status
   if (shipment === 'Entregue') return 'Concluído'
   if (shipment === 'Expedido' || shipment === 'Faturado') return 'Expedido'
+  if ((state.dispatches ?? []).some(dispatch => dispatch.salesOrderId === order.id && dispatch.collectedAt)) return 'Parcialmente expedido'
   if (order.planned || shipment) return 'Em atendimento'
   if (order.origin === 'Thalamus' && !order.confirmedAt) return 'Aguardando análise'
   return 'Confirmado'
@@ -902,8 +932,9 @@ export function retrySync(state: ErpState, id: string, actor: string) {
 
 /* ---------- Leituras do fluxo ---------- */
 
+/** OPs do pedido. A OP do planejamento pode atender vários pedidos do mesmo produto. */
 export function opsOf(state: ErpState, orderId: string) {
-  return state.productionOrders.filter(op => op.salesOrderId === orderId)
+  return state.productionOrders.filter(op => op.salesOrderId === orderId || op.salesOrderIds?.includes(orderId))
 }
 
 export function orderStage(state: ErpState, order: SalesOrder): FlowStage {
@@ -948,13 +979,4 @@ export function orderRisks(state: ErpState, order: SalesOrder): string[] {
   if (ops.some(op => op.operations.some(operation => operation.name === 'Retrabalho' && operation.status !== 'Concluída'))) risks.push('Retrabalho em andamento')
   if (stage === 'Entrada' && daysLeft <= 10) risks.push('Aguardando planejamento')
   return risks
-}
-
-export function resourceLoad(state: ErpState, resourceId: string, date: string) {
-  const resource = getResource(state, resourceId)
-  const minutes = state.productionOrders
-    .filter(op => op.status !== 'Concluída' && op.scheduledDate === date)
-    .flatMap(op => op.operations.filter(operation => operation.resourceId === resourceId && operation.status !== 'Concluída').map(operation => Math.max(0, op.quantity - operation.good) * operation.minutesPerUnit))
-    .reduce((sum, value) => sum + value, 0)
-  return { minutes: Math.round(minutes), percent: Math.round(minutes / resource.dailyMinutes * 100) }
 }

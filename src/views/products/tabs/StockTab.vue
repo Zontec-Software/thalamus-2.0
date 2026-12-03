@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { BRANCHES, MATRIZ, UNIT_CONTEXTS, catalogOf, convertQuantity, needsStructure } from '../../../domain/catalog'
+import { BRANCHES, BUDGET_CATEGORIES, MATRIZ, UNIT_CONTEXTS, catalogOf, convertQuantity, isBlockLocked, needsStructure } from '../../../domain/catalog'
 import { abcAnalysis } from '../../../domain/catalogExtensions'
 import { purchaseLot } from '../../../domain/engine'
 import StandardCostSection from '../sections/StandardCostSection.vue'
@@ -16,7 +16,7 @@ const store = useErpStore()
 const ui = useUiStore()
 
 const form = reactive({
-  location: '', minimum: 0, leadTimeDays: 0, weightKg: 0, lengthCm: 0, widthCm: 0, heightCm: 0, minLot: 0, lotMultiple: 0,
+  location: '', minimum: 0, leadTimeDays: 0, weightKg: 0, grossWeightKg: 0, lengthCm: 0, widthCm: 0, heightCm: 0, minLot: 0, lotMultiple: 0,
   lot: false, expiry: false, serial: false, allowNegative: false,
 })
 const branches = reactive<Record<string, { enabled: boolean; location: string; minimum: number }>>({})
@@ -24,10 +24,14 @@ const conversion = reactive({ unit: '', factor: 1, context: 'Compra' as UnitCont
 const converter = reactive({ quantity: 1, from: '', to: '' })
 const disabled = computed(() => readOnly(props.item, ui.role, 'estoque'))
 const catalog = computed(() => catalogOf(props.item))
+const supplies = reactive({ budgetCategory: '', patrimonial: false })
+const weighed = computed(() => !isBlockLocked(props.item, 'peso'))
+const suppliesOpen = computed(() => !isBlockLocked(props.item, 'suprimentos'))
+const serialHere = computed(() => isBlockLocked(props.item, 'roteiro'))
 
 watch(() => [props.item.id, catalog.value.version], () => {
   Object.assign(form, {
-    location: props.item.location, minimum: props.item.minimum, leadTimeDays: props.item.leadTimeDays ?? 0, weightKg: catalog.value.weightKg,
+    location: props.item.location, minimum: props.item.minimum, leadTimeDays: props.item.leadTimeDays ?? 0, weightKg: catalog.value.weightKg, grossWeightKg: catalog.value.grossWeightKg,
     lengthCm: catalog.value.lengthCm, widthCm: catalog.value.widthCm, heightCm: catalog.value.heightCm, minLot: catalog.value.minLot, lotMultiple: catalog.value.lotMultiple,
     lot: catalog.value.lot, expiry: catalog.value.expiry, serial: catalog.value.serial, allowNegative: catalog.value.allowNegative,
   })
@@ -35,6 +39,7 @@ watch(() => [props.item.id, catalog.value.version], () => {
     const current = catalog.value.branches.find(entry => entry.branch === branch)
     branches[branch] = { enabled: current?.enabled ?? false, location: current?.location ?? '', minimum: current?.minimum ?? 0 }
   }
+  Object.assign(supplies, { budgetCategory: catalog.value.budgetCategory, patrimonial: catalog.value.patrimonial })
   converter.from = catalog.value.conversions[0]?.unit ?? props.item.unit
   converter.to = props.item.unit
 }, { immediate: true })
@@ -84,22 +89,40 @@ function saveBranch(branch: string) {
       <div class="field"><label>Múltiplo de compra ({{ item.unit }})</label><input v-model.number="form.lotMultiple" type="number" min="0" step="0.001" />
         <small v-if="lotExample">Necessidade de 1 {{ item.unit }} vira requisição de {{ fmtNumber(lotExample, 3) }} {{ item.unit }}.</small>
       </div>
-      <div class="field"><label>Peso unitário (kg)</label><input v-model.number="form.weightKg" type="number" min="0" step="0.001" /></div>
-      <div class="field"><label>Comprimento (cm)</label><input v-model.number="form.lengthCm" type="number" min="0" step="0.1" /></div>
-      <div class="field"><label>Largura (cm)</label><input v-model.number="form.widthCm" type="number" min="0" step="0.1" /></div>
-      <div class="field"><label>Altura (cm)</label><input v-model.number="form.heightCm" type="number" min="0" step="0.1" />
-        <small v-if="volume">Volume {{ fmtNumber(volume, 2) }} L · cubagem para frete e armazenagem.</small>
-      </div>
+      <template v-if="weighed">
+        <div class="field"><label>Peso líquido (kg)</label><input v-model.number="form.weightKg" type="number" min="0" step="0.001" /></div>
+        <div class="field"><label>Peso bruto (kg)</label><input v-model.number="form.grossWeightKg" type="number" min="0" step="0.001" /><small>Com a embalagem. Não pode ser menor que o líquido.</small></div>
+        <div class="field"><label>Altura (cm)</label><input v-model.number="form.heightCm" type="number" min="0" step="0.1" /></div>
+        <div class="field"><label>Largura (cm)</label><input v-model.number="form.widthCm" type="number" min="0" step="0.1" /></div>
+        <div class="field"><label>Profundidade (cm)</label><input v-model.number="form.lengthCm" type="number" min="0" step="0.1" />
+          <small v-if="volume">Volume {{ fmtNumber(volume, 2) }} L · cubagem para frete e armazenagem.</small>
+        </div>
+      </template>
     </div>
+    <p v-if="!weighed" class="cell-sub">Peso e dimensões não se aplicam a este tipo de produto.</p>
     <div class="check-grid">
       <label class="check-option"><input v-model="form.lot" type="checkbox" /> Controla lote</label>
       <label class="check-option"><input v-model="form.expiry" type="checkbox" /> Controla validade (separação FEFO)</label>
-      <label class="check-option"><input v-model="form.serial" type="checkbox" /> Controla número de série</label>
+      <label v-if="serialHere" class="check-option"><input v-model="form.serial" type="checkbox" /> Seriável (controla número de série)</label>
       <label class="check-option"><input v-model="form.allowNegative" type="checkbox" /> Permite saldo negativo</label>
     </div>
     <p class="cell-sub" style="margin:8px 0 12px">Sem "permite negativo", nenhuma baixa deixa o saldo abaixo de zero: a operação é recusada com o saldo disponível.</p>
     <button class="button" @click="store.updateItemStock(item.id, { ...form })">Salvar parâmetros</button>
   </fieldset>
+
+  <template v-if="suppliesOpen">
+    <h3 class="drawer-title">Suprimentos</h3>
+    <fieldset class="layer" :disabled="disabled">
+      <div class="form-grid">
+        <div class="field"><label>Categoria de orçamento</label>
+          <select v-model="supplies.budgetCategory"><option value="">Escolha</option><option v-for="entry in BUDGET_CATEGORIES" :key="entry">{{ entry }}</option></select>
+          <small>Obrigatória para publicar. É a conta do orçamento que a compra deste produto consome.</small>
+        </div>
+        <label class="check-option" style="align-self:center"><input v-model="supplies.patrimonial" type="checkbox" /> Produto patrimoniado</label>
+      </div>
+      <button class="button" @click="store.updateItemSupplies(item.id, { ...supplies })">Salvar suprimentos</button>
+    </fieldset>
+  </template>
 
   <h3 class="drawer-title">Filiais</h3>
   <table class="dense">

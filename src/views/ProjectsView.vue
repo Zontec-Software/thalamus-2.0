@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { BadgeDollarSign, CalendarClock, Flag, FolderKanban, Plus } from 'lucide-vue-next'
+import BaseModal from '../components/BaseModal.vue'
 import StatusBadge from '../components/StatusBadge.vue'
+import { hasFullAccess } from '../domain/access'
 import { today } from '../domain/engine'
 import { useErpStore } from '../stores/erp'
 import { useUiStore } from '../stores/ui'
@@ -19,7 +21,7 @@ const scoped = computed(() => store.state.projects.filter(entry => (entry.scope 
 
 const projects = computed(() => scoped.value.filter(entry => status.value === 'Ativos' ? entry.status === 'Planejado' || entry.status === 'Em andamento' : entry.status === status.value))
 const active = computed(() => scoped.value.filter(entry => entry.status === 'Planejado' || entry.status === 'Em andamento'))
-const provisional = (project: Project) => project.itemId && store.item(project.itemId).catalog?.lifecycle === 'Em criação' ? store.item(project.itemId) : undefined
+const provisional = (project: Project) => project.itemId && store.item(project.itemId).catalog?.lifecycle === 'Em criação ou revisão' && !store.item(project.itemId).catalog?.publishedVersion ? store.item(project.itemId) : undefined
 const progress = (project: Project) => project.milestones.length ? Math.round(project.milestones.filter(entry => entry.done).length / project.milestones.length * 100) : 0
 const late = (project: Project) => project.milestones.filter(entry => !entry.done && entry.dueDate < today())
 const next = (project: Project) => project.milestones.find(entry => !entry.done)
@@ -58,6 +60,17 @@ const months = computed(() => {
   }
   return list
 })
+
+/* Avaliações pedidas pelo Comercial numa ação de oportunidade: a Gestão aprova (o projeto nasce aqui) ou recusa com motivo. */
+const canDecide = computed(() => hasFullAccess(ui.role))
+const requests = computed(() => pd.value ? [] : store.state.projectRequests.filter(entry => entry.status === 'Em análise'))
+const managers = computed(() => store.state.users.filter(entry => entry.active !== false && !entry.platformMaster))
+const deciding = reactive({ id: '', decision: 'Aprovada' as 'Aprovada' | 'Recusada', note: '', ownerId: '' })
+const decidingRequest = computed(() => store.state.projectRequests.find(entry => entry.id === deciding.id))
+const decide = (id: string, decision: 'Aprovada' | 'Recusada') => Object.assign(deciding, { id, decision, note: '', ownerId: ui.sessionUserId })
+function confirmDecision() {
+  if (store.decideProjectRequest(deciding.id, deciding.decision, deciding.note, deciding.ownerId)) deciding.id = ''
+}
 </script>
 
 <template>
@@ -75,6 +88,38 @@ const months = computed(() => {
     <article class="metric"><div class="metric-head">Orçamento dos projetos <BadgeDollarSign :size="17" /></div><strong>{{ fmtCurrency(active.reduce((sum, entry) => sum + (projectPlan(entry)?.amount ?? 0), 0)) }}</strong><small>{{ fmtCurrency(active.reduce((sum, entry) => sum + projectRealized(entry), 0)) }} realizados pagos</small></article>
     <article class="metric"><div class="metric-head">Próximos 7 dias <CalendarClock :size="17" /></div><strong>{{ active.flatMap(entry => entry.milestones).filter(entry => !entry.done && entry.dueDate >= today() && entry.dueDate <= new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10)).length }}</strong><small>Marcos a entregar</small></article>
   </section>
+
+  <article v-if="requests.length" class="card" data-tour="project-requests">
+    <div class="section-head" style="margin-top:0"><div><h2>Avaliações pedidas pelo Comercial</h2><p>Aprovar cria o projeto ligado à oportunidade; recusar exige motivo</p></div></div>
+    <table class="dense">
+      <thead><tr><th>Solicitação</th><th>Projeto</th><th>Oportunidade</th><th>Pedido por</th><th>Prazo</th><th>Situação</th><th></th></tr></thead>
+      <tbody>
+        <tr v-for="request in requests" :key="request.id">
+          <td><span class="code">{{ request.id }}</span></td>
+          <td>{{ request.title }}</td>
+          <td><RouterLink :to="`/crm/oportunidade/${request.opportunityId}`" class="link">{{ request.opportunityId }}</RouterLink></td>
+          <td>{{ request.requestedBy }}</td>
+          <td>{{ fmtDate(request.deadline) }}</td>
+          <td><StatusBadge :value="request.status" tone="warning" /></td>
+          <td class="row-end">
+            <template v-if="canDecide">
+              <button type="button" class="button secondary small" @click="decide(request.id, 'Recusada')">Recusar</button>
+              <button type="button" class="button small" @click="decide(request.id, 'Aprovada')">Aprovar</button>
+            </template>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </article>
+
+  <BaseModal :open="!!deciding.id" :title="deciding.decision === 'Aprovada' ? 'Aprovar avaliação de projeto' : 'Recusar avaliação de projeto'" :subtitle="decidingRequest ? `${decidingRequest.id} · ${decidingRequest.title}` : ''" width="480px" @close="deciding.id = ''">
+    <div v-if="deciding.decision === 'Aprovada'" class="field"><label>Responsável pelo projeto</label><select v-model="deciding.ownerId"><option v-for="user in managers" :key="user.id" :value="user.id">{{ user.name }}</option></select></div>
+    <div class="field"><label>{{ deciding.decision === 'Aprovada' ? 'Observação' : 'Motivo da recusa' }}</label><textarea v-model="deciding.note" rows="3"></textarea></div>
+    <template #footer>
+      <button class="button secondary" @click="deciding.id = ''">Cancelar</button>
+      <button class="button" :disabled="deciding.decision === 'Recusada' ? deciding.note.trim().length < 3 : !deciding.ownerId" @click="confirmDecision">{{ deciding.decision === 'Aprovada' ? 'Aprovar e criar projeto' : 'Recusar' }}</button>
+    </template>
+  </BaseModal>
 
   <article v-if="projects.length" class="card gantt" data-tour="project-gantt">
     <div class="section-head"><div><h2>Cronograma do portfólio</h2><p>Barra = prazo do projeto · preenchimento = avanço físico · bandeira = marco</p></div></div>

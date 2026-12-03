@@ -26,7 +26,7 @@ const partnerRows = computed(() => {
   return [...ids].map(id => {
     const partner = store.state.partners.find(entry => entry.id === id)
     return {
-      id, name: store.partnerName(id), commercialClass: partner?.commercialClass ?? 'A classificar', owner: partner ? currentOwnerOf(partner) : undefined,
+      id, name: store.partnerName(id), commercialClass: partner?.commercialClass ?? 'Sem classe', owner: partner ? currentOwnerOf(partner) : undefined,
       channels: [...new Set([...orders.value.filter(entry => entry.customerId === id).map(channelOf), ...cases.value.filter(entry => entry.partnerId === id).map(entry => entry.channel)])].join(', '),
       orders: orders.value.filter(entry => entry.customerId === id).length, cases: cases.value.filter(entry => entry.partnerId === id).length,
     }

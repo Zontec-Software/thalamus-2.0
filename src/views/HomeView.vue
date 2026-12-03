@@ -4,7 +4,7 @@ import { ChevronRight } from 'lucide-vue-next'
 import { IconSeta } from '../icons/ds'
 import { opportunityIsOpen } from '../domain/enterprise'
 import { showOnFloor } from '../domain/resources'
-import { AREAS, type Area, areaDestination, moduleFeature, navTarget } from '../navigation'
+import { AREAS, type Area, areaDestination, canOpen, moduleFeature, navTarget } from '../navigation'
 import { useErpStore } from '../stores/erp'
 import { useUiStore } from '../stores/ui'
 
@@ -43,7 +43,7 @@ const badge = (id: string) => {
 const band = (name: Area['band']) => AREAS.filter(area => area.band === name).map(area => ({
   ...area,
   badge: badge(area.id),
-  links: area.groups.flatMap(group => group.items).filter(item => item.home && (item.pending || allowed(item.module))),
+  links: area.groups.flatMap(group => group.items).filter(item => item.home && (item.pending || canOpen(item, allowed))),
 })).filter(area => area.links.length || areaDestination(area, allowed))
 
 const chain = computed(() => band('cadeia'))

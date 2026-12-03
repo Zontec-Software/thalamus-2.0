@@ -49,6 +49,7 @@ const TONES: Record<string, string> = {
   Validada: 'success', 'Em conferência': 'warning', Devolvida: 'danger', Registrada: 'neutral', Respondido: 'success',
   'Em planejamento': 'info', Expedição: 'warning', Faturada: 'success',
   Conforme: 'success', Divergência: 'warning', Avaria: 'danger', Incompleto: 'warning', Thalamus: 'info', Omie: 'info',
+  'Em revisão': 'info', 'Em criação ou revisão': 'warning', 'Em avaliação': 'warning', Recusado: 'danger',
 }
 
 export const statusTone = (value: string) => TONES[value] ?? 'neutral'

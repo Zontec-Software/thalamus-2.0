@@ -2,7 +2,7 @@
 import { computed, reactive, ref } from 'vue'
 import BaseModal from '../../components/BaseModal.vue'
 import StatusBadge from '../../components/StatusBadge.vue'
-import { COMMERCIAL_CLASSES, partnersWithoutOwner } from '../../domain/crmRoutine'
+import { COMMERCIAL_CLASSES, LEGACY_ISSUE_LABELS, openLegacyImportIssues, partnersWithoutOwner } from '../../domain/crmRoutine'
 import { EFFORT_KINDS, EFFORT_PROFILES, currentOwnerOf, effortRuleFor, effortSnapshot, recentWeeks } from '../../domain/crmEffort'
 import { today } from '../../domain/engine'
 import { useErpStore } from '../../stores/erp'
@@ -39,8 +39,13 @@ const classChoice = reactive<Record<string, CommercialClass>>({})
 const assign = (id: string) => ownerChoice[id] && store.assignPartnerOwner(id, ownerChoice[id], today())
 const classify = (id: string) => classChoice[id] && store.setCommercialClass(id, classChoice[id])
 const clients = computed(() => store.state.partners.filter(entry => entry.status === 'Ativo' && entry.roles.includes('Cliente')))
-const unclassified = computed(() => clients.value.filter(entry => !entry.commercialClass || entry.commercialClass === 'A classificar'))
+const unclassified = computed(() => clients.value.filter(entry => !entry.commercialClass))
 const sellerOptions = computed(() => store.state.sellerLinks.filter(entry => tenantIds.value.includes(entry.tenantId)))
+const legacyIssues = computed(() => canPortfolio.value ? openLegacyImportIssues(store.state).filter(entry => tenantIds.value.includes(entry.tenantId)) : [])
+const legacyChoice = reactive<Record<string, string>>({})
+const assignLegacy = (id: string) => legacyChoice[id] && store.assignLegacyIssueOwner(id, legacyChoice[id])
+const opportunityTitle = (id: string) => store.state.opportunities.find(entry => entry.id === id)?.title ?? id
+const companyName = (id?: string) => store.state.companies.find(entry => entry.id === id)?.tradeName ?? 'Empresa padrão'
 
 const profiles = Object.keys(EFFORT_PROFILES) as EffortProfile[]
 const editing = reactive({ open: false, profile: 'carteira' as EffortProfile, since: today(), greenAt: 3, indicators: [] as EffortIndicatorRule[] })
@@ -74,7 +79,7 @@ const linkable = computed(() => store.state.users.filter(entry => !entry.platfor
     <div class="tabs" data-tour="crm-team">
       <button type="button" :class="{ active: tab === 'week' }" @click="tab = 'week'">Semana</button>
       <button type="button" :class="{ active: tab === 'review' }" @click="tab = 'review'">Conferência<b v-if="pending.length">{{ pending.length }}</b></button>
-      <button type="button" :class="{ active: tab === 'portfolio' }" @click="tab = 'portfolio'">Carteira<b v-if="orphans.length">{{ orphans.length }}</b></button>
+      <button type="button" :class="{ active: tab === 'portfolio' }" @click="tab = 'portfolio'">Carteira<b v-if="orphans.length + legacyIssues.length">{{ orphans.length + legacyIssues.length }}</b></button>
       <button type="button" :class="{ active: tab === 'rules' }" @click="tab = 'rules'">Régua e vínculos</button>
     </div>
     <div v-if="tab === 'week'" class="field inline" style="margin:0">
@@ -127,13 +132,29 @@ const linkable = computed(() => store.state.users.filter(entry => !entry.platfor
         <tbody>
           <tr v-for="partner in orphans" :key="partner.id">
             <td><span class="cell-main">{{ partner.name }}</span></td>
-            <td><StatusBadge :value="partner.commercialClass ?? 'A classificar'" tone="neutral" /></td>
+            <td><StatusBadge :value="partner.commercialClass ?? 'Sem classe'" tone="neutral" /></td>
             <td><select v-model="ownerChoice[partner.id]" :disabled="!canPortfolio"><option :value="undefined">Escolha</option><option v-for="entry in sellerOptions" :key="entry.id" :value="entry.userId">{{ store.userName(entry.userId) }}</option></select></td>
             <td><button class="button small" :disabled="!canPortfolio || !ownerChoice[partner.id]" @click="assign(partner.id)">Atribuir</button></td>
           </tr>
         </tbody>
       </table>
       <p v-if="!orphans.length" class="empty-note">Todos os clientes ativos têm responsável.</p>
+    </article>
+    <article v-if="canPortfolio" class="card flush" data-tour="crm-legacy-issues">
+      <div class="section-head" style="margin:12px 14px 0"><div><h2>Pendências da importação do CRM anterior</h2><p>Oportunidades que entraram sem vendedor. A pendência some quando a oportunidade ganha vendedor, aqui ou na própria oportunidade.</p></div></div>
+      <table class="dense">
+        <thead><tr><th>Oportunidade</th><th>Motivo</th><th>Empresa</th><th>Vendedor</th><th></th></tr></thead>
+        <tbody>
+          <tr v-for="issue in legacyIssues" :key="issue.id">
+            <td><RouterLink :to="`/crm/oportunidade/${issue.opportunityId}`" class="cell-main">{{ opportunityTitle(issue.opportunityId) }}</RouterLink><span class="cell-sub">{{ issue.legacyId }} · importada em {{ fmtDate(issue.createdAt.slice(0, 10)) }}</span></td>
+            <td><StatusBadge :value="LEGACY_ISSUE_LABELS[issue.kind]" tone="warning" /><span class="cell-sub">{{ issue.detail }}</span></td>
+            <td>{{ companyName(issue.companyId) }}</td>
+            <td><select v-model="legacyChoice[issue.id]"><option :value="undefined">Escolha</option><option v-for="entry in sellerOptions" :key="entry.id" :value="entry.userId">{{ store.userName(entry.userId) }}</option></select></td>
+            <td><button class="button small" :disabled="!legacyChoice[issue.id]" @click="assignLegacy(issue.id)">Atribuir vendedor</button></td>
+          </tr>
+        </tbody>
+      </table>
+      <p v-if="!legacyIssues.length" class="empty-note">Nenhuma pendência da importação.</p>
     </article>
     <article class="card flush">
       <div class="section-head" style="margin:12px 14px 0"><div><h2>Classe comercial</h2><p>A classe define a cobertura de contato exigida na régua da carteira.</p></div></div>
@@ -143,7 +164,7 @@ const linkable = computed(() => store.state.users.filter(entry => !entry.platfor
           <tr v-for="partner in clients" :key="partner.id">
             <td><span class="cell-main">{{ partner.name }}</span></td>
             <td>{{ currentOwnerOf(partner) ? store.userName(currentOwnerOf(partner)) : 'Sem responsável' }}<span v-if="partner.ownerHistory && partner.ownerHistory.length > 1" class="cell-sub">{{ partner.ownerHistory.length }} vigências</span></td>
-            <td><select v-model="classChoice[partner.id]" :disabled="!canPortfolio"><option :value="undefined">{{ partner.commercialClass ?? 'A classificar' }}</option><option v-for="entry in COMMERCIAL_CLASSES" :key="entry" :value="entry">{{ entry }}</option></select></td>
+            <td><select v-model="classChoice[partner.id]" :disabled="!canPortfolio"><option :value="undefined">{{ partner.commercialClass ?? 'Sem classe' }}</option><option v-for="entry in COMMERCIAL_CLASSES" :key="entry" :value="entry">{{ entry }}</option></select></td>
             <td><button class="button small secondary" :disabled="!canPortfolio || !classChoice[partner.id]" @click="classify(partner.id)">Salvar</button></td>
           </tr>
         </tbody>

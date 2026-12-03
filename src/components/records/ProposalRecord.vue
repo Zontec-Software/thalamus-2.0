@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { Ban, CheckCircle2, CopyPlus, Plus, Send, Trash2, XCircle } from 'lucide-vue-next'
 import RecordHeader from './RecordHeader.vue'
 import RecordTimeline from './RecordTimeline.vue'
+import KitExplosionPreview from '../KitExplosionPreview.vue'
 import { DEFAULT_PRICE_TABLE, currentPrice, isKitVirtual, sellable } from '../../domain/catalog'
 import { today } from '../../domain/engine'
 import { DISCOUNT_APPROVAL_LIMIT, FISCAL_SCENARIOS, FREIGHT_TYPES, SALES_STEPS, deliveryLead, proposalIsLive, proposalSalesStage, proposalTotal, transportSuggestion } from '../../domain/enterprise'
@@ -159,7 +160,7 @@ function openOrder(id: string) {
         <input v-model="cancelReason" class="filter grow" placeholder="Motivo do cancelamento" />
         <button class="button danger small" :disabled="!cancelReason.trim()" @click="cancel">Cancelar proposta</button>
       </div>
-      <p v-if="proposal.status === 'Enviada'" class="hint">Ao aceitar, nasce o pedido de venda no Thalamus, aguardando análise. Na confirmação ele vai ao Omie, se a empresa usa o Omie. Cada kit virtual é explodido nos componentes da estrutura vigente, com o preço rateado entre eles.</p>
+      <p v-if="proposal.status === 'Enviada'" class="hint">Ao aceitar, nasce o pedido de venda no Thalamus, aguardando análise. Na confirmação ele vai ao Omie, se a empresa usa o Omie. Cada kit virtual é explodido nos componentes da estrutura vigente (produtos e serviços), com o preço rateado entre eles; veja abaixo o que o pedido vai receber.</p>
 
       <div data-tour="prop-items">
       <h3 class="drawer-title">Itens</h3>
@@ -206,6 +207,8 @@ function openOrder(id: string) {
         <input v-model.number="newLine.quantity" class="filter narrow" type="number" min="1" />
         <button class="button small" @click="addLine"><Plus :size="14" /> Adicionar</button>
       </div>
+
+      <KitExplosionPreview :proposal-id="proposal.id" />
 
       <h3 class="drawer-title">Condições</h3>
       <div class="card kv-card">

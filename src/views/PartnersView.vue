@@ -9,7 +9,7 @@ import ReasonModal from './products/ReasonModal.vue'
 import { BRAZIL_STATES, documentError, loadBrazilCities, lookupCnpj, maskCnpj, maskCpf, onlyDigits, validCnpj } from '../domain/brazil'
 import { currentOwnerOf } from '../domain/crmEffort'
 import { COMMERCIAL_CLASSES } from '../domain/crmRoutine'
-import { ADDRESS_PURPOSES, CLIENT_VERTICALS, clientSalesBase, duplicatePartner, homologationsOf, phaseOf, roleStatus, supplierReceiptBase } from '../domain/partners'
+import { ADDRESS_PURPOSES, CLIENT_VERTICALS, addressLines, clientSalesBase, duplicatePartner, homologationsOf, phaseOf, roleStatus, supplierReceiptBase } from '../domain/partners'
 import { maskPhone } from '../domain/organization'
 import { useErpStore } from '../stores/erp'
 import { useUiStore } from '../stores/ui'
@@ -42,7 +42,7 @@ const form = reactive({
   roles: [] as Role[],
   vertical: '',
   contactName: '', duty: 'Comercial', phone: '', email: '',
-  purpose: 'Sede' as AddressPurpose, line: '', city: '', state: '',
+  purpose: 'Sede' as AddressPurpose, line: '', number: '', district: '', zip: '', city: '', state: '',
 })
 const contactFromQuery = ref(false)
 const contact = reactive({ name: '', duty: '', phone: '', email: '' })
@@ -55,7 +55,7 @@ function onContactPhone(event: Event) {
   const value = (event.target as HTMLInputElement).value
   contact.phone = !partner.value?.country || partner.value.country === 'Brasil' ? maskPhone(value) : value
 }
-const address = reactive({ purpose: 'Entrega' as AddressPurpose, line: '', city: '', state: '' })
+const address = reactive({ purpose: 'Entrega' as AddressPurpose, line: '', number: '', district: '', zip: '', city: '', state: '' })
 const master = reactive({ origin: 'Brasil' as 'Brasil' | 'Estrangeiro', country: '', personType: 'Jurídica' as 'Física' | 'Jurídica', legalName: '', tradeName: '', document: '' })
 const formCities = ref<string[]>([])
 const addressCities = ref<string[]>([])
@@ -211,7 +211,7 @@ function startNew(role?: Role) {
   consulting.value = false
   formCities.value = []
   documentNote.value = blankNote
-  Object.assign(form, { origin: 'Brasil', country: '', personType: 'Jurídica', legalName: '', tradeName: '', document: '', roles: role ? [role] : [], vertical: '', contactName: '', duty: 'Comercial', phone: '', email: '', purpose: 'Sede', line: '', city: '', state: '' })
+  Object.assign(form, { origin: 'Brasil', country: '', personType: 'Jurídica', legalName: '', tradeName: '', document: '', roles: role ? [role] : [], vertical: '', contactName: '', duty: 'Comercial', phone: '', email: '', purpose: 'Sede', line: '', number: '', district: '', zip: '', city: '', state: '' })
   creating.value = true
 }
 function closeCreate() {
@@ -251,6 +251,10 @@ async function onFormDocument(event: Event) {
   }
   form.legalName = found.value.legalName
   form.tradeName = found.value.tradeName
+  form.line = found.value.street ?? form.line
+  form.number = found.value.number ?? form.number
+  form.district = found.value.district ?? form.district
+  form.zip = found.value.zip ?? form.zip
   form.state = found.value.state
   const cities = await loadBrazilCities(found.value.state)
   if (seq !== lookupSeq) return
@@ -319,7 +323,7 @@ function saveNew() {
   const created = store.createPartner({
     personType: form.personType, legalName: form.legalName, tradeName: form.tradeName, document: form.document, country: form.origin === 'Brasil' ? 'Brasil' : form.country.trim(), roles: form.roles,
     contacts: form.contactName.trim() ? [{ name: form.contactName, duty: form.duty, phone: form.phone, email: form.email }] : [],
-    addresses: form.city.trim() || form.line.trim() || form.state.trim() ? [{ purpose: form.purpose, line: form.line, city: form.city, state: form.state }] : [],
+    addresses: form.city.trim() || form.line.trim() || form.state.trim() ? [{ purpose: form.purpose, line: form.line, number: form.number, district: form.district, zip: form.zip, city: form.city, state: form.state }] : [],
     forceDuplicate: duplicateAck.value,
     vertical: form.roles.includes('Cliente') ? form.vertical : undefined,
   })
@@ -361,7 +365,7 @@ function saveVertical(value: string) {
 }
 function openAddress() {
   addressCities.value = []
-  Object.assign(address, { purpose: 'Entrega', line: '', city: '', state: '' })
+  Object.assign(address, { purpose: 'Entrega', line: '', number: '', district: '', zip: '', city: '', state: '' })
   addingAddress.value = true
 }
 function saveAddress() {
@@ -500,8 +504,8 @@ function inactivate(reason: string) {
             <div class="info-cards">
               <div v-for="(entry, index) in partner.addresses" :key="index" class="info-card">
                 <strong><MapPin :size="14" /> {{ entry.purpose }}</strong>
-                <span>{{ entry.line || '—' }}</span>
-                <span>{{ [entry.city, entry.state].filter(Boolean).join(' · ') }}</span>
+                <span>{{ addressLines(entry).street || '—' }}</span>
+                <span>{{ addressLines(entry).place }}</span>
               </div>
               <p v-if="!partner.addresses.length" class="empty-note">Nenhum endereço.</p>
             </div>
@@ -521,7 +525,7 @@ function inactivate(reason: string) {
             </div>
             <div class="field">
               <label>Classe comercial</label>
-              <select :value="partner.commercialClass ?? 'A classificar'" :disabled="!store.can('crm.carteira.gerir')" @change="store.setCommercialClass(partner.id, ($event.target as HTMLSelectElement).value as CommercialClass)">
+              <select :value="partner.commercialClass ?? ''" :disabled="!store.can('crm.carteira.gerir')" @change="store.setCommercialClass(partner.id, ($event.target as HTMLSelectElement).value as CommercialClass)"><option value="" disabled></option>
                 <option v-for="entry in COMMERCIAL_CLASSES" :key="entry">{{ entry }}</option>
               </select>
               <small>Define a cobertura de contato exigida na régua da carteira. Quem classifica é a supervisão.</small>
@@ -669,7 +673,10 @@ function inactivate(reason: string) {
           <div class="field"><label>Região</label><input v-model="form.state" :disabled="consulting" maxlength="80" /></div>
           <div class="field"><label>Cidade</label><input v-model="form.city" :disabled="consulting" /></div>
         </template>
-        <div class="field wide"><label>Logradouro</label><input v-model="form.line" :disabled="consulting" /></div>
+        <div class="field wide"><label>Logradouro</label><input v-model="form.line" :disabled="consulting" placeholder="Rua, avenida" /></div>
+        <div class="field"><label>Nº</label><input v-model="form.number" :disabled="consulting" placeholder="Número" /></div>
+        <div class="field"><label>Bairro</label><input v-model="form.district" :disabled="consulting" /></div>
+        <div class="field"><label>CEP</label><input v-model="form.zip" :disabled="consulting" inputmode="numeric" placeholder="00000-000" /></div>
       </div>
     </form>
     <template #footer>
@@ -706,7 +713,10 @@ function inactivate(reason: string) {
         <div class="field"><label>Região</label><input v-model="address.state" maxlength="80" /></div>
         <div class="field wide"><label>Cidade</label><input v-model="address.city" /></div>
       </template>
-      <div class="field wide"><label>Logradouro</label><input v-model="address.line" /></div>
+      <div class="field wide"><label>Logradouro</label><input v-model="address.line" placeholder="Rua, avenida" /></div>
+      <div class="field"><label>Nº</label><input v-model="address.number" placeholder="Número" /></div>
+      <div class="field"><label>Bairro</label><input v-model="address.district" /></div>
+      <div class="field"><label>CEP</label><input v-model="address.zip" inputmode="numeric" placeholder="00000-000" /></div>
     </form>
     <template #footer>
       <button class="button secondary" type="button" @click="addingAddress = false">Cancelar</button>

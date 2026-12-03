@@ -5,7 +5,6 @@ import StatusBadge from '../../../components/StatusBadge.vue'
 import { useErpStore } from '../../../stores/erp'
 import type { Item } from '../../../types/domain'
 import ChangeDetail from '../ChangeDetail.vue'
-import ChangeFormModal from '../ChangeFormModal.vue'
 
 const props = defineProps<{ item: Item }>()
 const store = useErpStore()
@@ -15,13 +14,12 @@ watch(changes, list => {
   if (!list.some(change => change.id === selectedId.value)) selectedId.value = (list.find(change => change.stage !== 'Implementada' && change.stage !== 'Recusada') ?? list[0])?.id ?? ''
 }, { immediate: true })
 const selected = computed(() => changes.value.find(change => change.id === selectedId.value))
-const creating = ref(false)
 </script>
 
 <template>
   <div class="section-head" style="margin-top:0">
-    <div><p>Mudanças de engenharia que atingem este produto. Mudança controlada: pede, analisa o impacto, aprova e libera as versões juntas.</p></div>
-    <button class="button small" @click="creating = true"><Plus :size="13" /> Solicitar mudança</button>
+    <div><p>Mudanças de engenharia que atingem este produto. A mudança nasce do aceite de um pedido de revisão (PAP): analisa o impacto, abre as revisões e publica tudo junto.</p></div>
+    <RouterLink v-if="store.can('produtos.manufatura.gerir')" class="button small" :to="`/revisoes?novo=1&produto=${item.id}`"><Plus :size="13" /> Pedir revisão</RouterLink>
   </div>
   <div v-if="changes.length" class="version-grid">
     <div class="version-list">
@@ -34,5 +32,4 @@ const creating = ref(false)
     <ChangeDetail v-if="selected" :change="selected" />
   </div>
   <p v-else class="empty-note">Nenhuma mudança registrada para este produto.</p>
-  <ChangeFormModal :open="creating" :item-id="item.id" @close="creating = false" @saved="id => selectedId = id" />
 </template>

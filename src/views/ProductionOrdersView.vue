@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import StatusBadge from '../components/StatusBadge.vue'
 import { missingLines, opProgress } from '../domain/engine'
+import { opOrdersLabel } from '../domain/planning'
 import { useErpStore } from '../stores/erp'
 import { useUiStore } from '../stores/ui'
 import type { OpStatus } from '../types/domain'
@@ -37,7 +38,7 @@ const current = (opId: string) => store.state.productionOrders.find(op => op.id 
       <thead><tr><th>OP</th><th>Tipo</th><th>Item</th><th>Qtd.</th><th>Recurso</th><th>Etapa atual</th><th>Limite</th><th>Progresso</th><th>Situação</th><th></th></tr></thead>
       <tbody>
         <tr v-for="op in ops" :key="op.id" class="clickable" @click="ui.opDrawer = op.id">
-          <td><span class="cell-main">{{ op.id }}</span><span class="cell-sub">{{ op.salesOrderId }}</span></td>
+          <td><span class="cell-main">{{ op.id }}</span><span class="cell-sub">{{ opOrdersLabel(op) }}</span></td>
           <td><span class="kind-tag" :class="op.kind === 'Injeção' ? 'inj' : 'mont'">{{ op.kind === 'Injeção' ? 'OP de injeção' : 'OP de montagem' }}</span><span class="cell-sub">{{ op.kind === 'Injeção' ? 'Peça plástica' : 'Case do pedido' }}</span></td>
           <td>{{ store.itemLabel(op.itemId) }}<span v-if="op.revisionId" class="cell-sub">Revisão {{ store.state.productRevisions.find(revision => revision.id === op.revisionId)?.code }} congelada</span></td>
           <td>{{ op.quantity }}</td>

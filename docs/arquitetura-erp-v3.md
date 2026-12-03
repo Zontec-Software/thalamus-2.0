@@ -3,9 +3,9 @@
 ## Princípios
 
 - Uma necessidade nasce como demanda; requisição, cotação e pedido de compra são documentos distintos.
-- Produtos têm identidade estável e revisões liberadas. A revisão leva estrutura e roteiro juntos, e a OP congela a revisão usada no planejamento.
-- Alteração com impacto em estoque, OP ou pedido passa por mudança de engenharia (ECO): a revisão nasce ligada à mudança e só é liberada na implementação, na data de efetividade.
-- Ferramental (molde, gabarito, dispositivo) é item do catálogo (tipo FE). O roteiro aponta para ele; o tempo de injeção é derivado do ciclo e das cavidades ativas, e o contador de golpes vem do ativo da manutenção.
+- Produtos têm identidade estável e três situações: Em criação ou revisão, Ativo e Inativo. Cada publicação versiona o cadastro inteiro; a versão publicada vale até a seguinte. A versão de estrutura leva estrutura e roteiro juntos, entra em vigor com a publicação do produto, e a OP congela a versão usada no planejamento.
+- Toda revisão de produto ativo começa num pedido de revisão (PAP). O aceite abre a mudança de engenharia (ECO); a revisão de cada produto nasce ligada a ela e só é publicada na implementação.
+- Ferramental (molde, gabarito, dispositivo) é item do catálogo (tipo 08). O roteiro aponta para ele; o tempo de injeção é derivado do ciclo e das cavidades ativas, e o contador de golpes vem do ativo da manutenção.
 - Atributos técnicos são definidos na classificação e herdados pelos itens; os marcados como eixo de variação alimentam a grade.
 - O item tem um núcleo comum e camadas que só existem para os tipos que precisam delas. Módulo novo entra como camada nova, sem mexer no núcleo.
 - Tudo o que muda de valor ao longo do tempo é lançado com vigência e histórico, nunca sobrescrito: estrutura, custo-padrão, preço de venda e classe da reforma.
@@ -25,11 +25,23 @@
 
 ### Comercial até recebimento
 
-Oportunidade → proposta multilinha, com o preço vigente da tabela padrão → aceite, que explode os kits virtuais em componentes e cria o pedido de venda no Thalamus, aguardando análise → confirmação, que envia o pedido ao Omie simulado quando a empresa usa o Omie → planejamento → produção → qualidade → expedição → faturamento no Omie → entrega confirmada, que abre a garantia → conta a receber.
+Oportunidade → proposta multilinha, com o preço vigente da tabela padrão → aceite, que explode os kits virtuais em componentes (produtos e serviços; o serviço não gera OP, reserva nem embarque) e cria o pedido de venda no Thalamus, aguardando análise → confirmação, que envia o pedido ao Omie simulado quando a empresa usa o Omie → planejamento → produção → qualidade → expedição → faturamento no Omie → entrega confirmada, que abre a garantia → conta a receber.
 
 A proposta com desconto acima de 15% passa por aprovação de outra pessoa. A enviada vence pela validade, de 7 dias úteis. Proposta e pedido de venda são um documento só na tela (uma ficha, um número, uma etapa que vai de Enviada a Faturada, derivada do pedido); por baixo são dois registros, e `salesDocuments` em `src/domain/enterprise.ts` monta a lista. O cliente guarda padrões de personalização que a linha da proposta escolhe, e a proposta leva cenário fiscal e transporte ao pedido. Nova versão cancela a anterior. O pedido muda linha só com motivo e antes do planejamento; depois disso, o cancelamento passa pelo PCP.
 
 O CRM tem duas trilhas. **Produtos Roboflex** segue Novo contato, Levantamento, Qualificação, Proposta e Ganho (voltar de fase pede motivo), e o aceite gera um pedido com canal e dono da conta. **Soluções Zontec** segue Prospecção, Discovery, Cálculo de custo, Proposta, Demonstração, Conquistado e Implantação; o Discovery é condição para o cálculo de custo, e o aceite leva a Conquistado sem pedido. O aceite de Locação gera o contrato de locação, também sem pedido. A meta é faturamento por competência, lido das notas do Omie (simuladas), e só vale com versão aprovada por outra pessoa. A rotina de esforço (`src/domain/crmEffort.ts`) mede quatro indicadores por perfil (carteira, abertura de contas, canais), de segunda a domingo; evidência em conferência ou devolvida fica fora do placar. Faturamento, carteira, canais e registro via MCP moram em `src/domain/crmRoutine.ts`; a regra de migração do CRM antigo, em `src/domain/crmMigration.ts`. A nova oportunidade nasce numa conversa com um assistente (`src/components/OpportunityChatDock.vue`, montado em `App.vue`, estado em `src/stores/opportunityChat.ts`), simulada no mockup. A entrada pelo WhatsApp Web chega por `postMessage` da extensão do Chrome (`extensao-whatsapp/`); o protocolo, a busca do cliente pelo telefone e a montagem da conversa estão em `src/domain/whatsappContext.ts`.
+
+### Planejamento da produção
+
+A proposta em **Em planejamento** já tem pedido (nasceu no aceite) e entra no Planejamento linha a linha (`src/domain/planning.ts`, telas em `src/views/planning`). O sistema não gera OP sozinho: o planejador reserva o produto acabado da expedição, junta linhas e propostas do mesmo produto e da mesma empresa e gera a OP com início e fim, até a entrega mais próxima. A OP nasce com a estrutura e o roteiro vigentes do produto Ativo, herda o `companyId` da proposta ou do pedido, guarda as linhas que juntou (`planLines`, `salesOrderIds`) e o histórico das datas. Falta material ou falta roteiro bloqueia a geração; o componente comprado em falta vira demanda de compra e o fabricado vira produção para estoque. Cancelar só vale antes da separação e devolve as linhas. A reserva do planejamento entra no saldo reservado do motor (`reservedQty`). Quando toda linha tem OP ou reserva que basta, a proposta avança sozinha de Em planejamento para Em produção, com evento no histórico, e volta se uma OP é cancelada (`syncPlanningStage`).
+
+A **Qualidade** (`src/domain/quality.ts`) faz a inspeção inicial e a final de cada OP de montagem com o checklist dos parâmetros de inspeção do produto (versão publicada; sem parâmetros, o checklist padrão). Ressalva só libera como extraordinária, com motivo; quem produziu não faz a final. A final aprovada dá entrada no estoque e reserva a produção para as linhas da proposta; a reprovada abre NC e retrabalho.
+
+A **Expedição** (`src/domain/shipping.ts`) recebe o pedido com o planejamento completo. A linha fica pronta quando a reserva chega à quantidade. Embalar junta as linhas prontas num embarque (`Dispatch`, EMB), em parcial quando alguma linha ainda não tem saldo; o restante continua em Para embalagem. A primeira embalagem leva a proposta para Expedição e cria a tarefa do vendedor. A coleta baixa o estoque e pede a NF-e ao Omie da empresa; com tudo coletado e faturado, a proposta vai para Faturada. O resumo `SalesOrder.shipment` continua existindo para Comercial, fluxo e garantia. OP só de estoque não abre embarque.
+
+O menu de Operações é Painel, Planejamento, Qualidade e Expedição. Ordens, Necessidades, Fluxo, Injeção, Montagem, Apontamento e Manutenção ficam fora da barra (`bar: false`) e seguem no mapa da área.
+
+A capacidade é por **área de produção**: um subsetor de produção da Estruturação com as pessoas de Pessoas (só vínculo ativo, uma área por pessoa), a 8 h por pessoa e dia. As etapas do roteiro caem na área pelo subsetor do serviço e ocupam de 1 a 2 dias úteis cada, em sequência, na janela da OP. Os recursos antigos (injetoras e células) deixam de alimentar o Planejamento e continuam em Injeção, Montagem e Manutenção. O contrato futuro está em `docs/contrato-backend-planejamento.md`.
 
 ### Necessidade até pagamento
 

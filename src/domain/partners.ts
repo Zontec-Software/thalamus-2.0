@@ -17,7 +17,7 @@ export interface NewPartnerInput {
   vertical?: string
 }
 
-export const CLIENT_VERTICALS = ['Mineração', 'Logística', 'Automotivo', 'Farmacêutico', 'Energia', 'Agro', 'Indústria', 'Varejo'] as const
+export const CLIENT_VERTICALS = ['Mineração', 'Siderurgia', 'Florestal', 'Papel e celulose', 'Saúde', 'Indústria', 'Logística', 'Agronegócio'] as const
 
 const digits = (value: string) => value.replace(/\D/g, '')
 
@@ -104,7 +104,7 @@ export function createPartner(state: ErpState, input: NewPartnerInput, actor: st
     roles: [...new Set(input.roles)],
     roleStatus: Object.fromEntries(input.roles.map(role => [role, 'Ativo'])) as BusinessPartner['roleStatus'],
     contacts: input.contacts.filter(entry => entry.name.trim()).map(entry => ({ ...entry, name: entry.name.trim() })),
-    addresses: input.addresses.filter(entry => entry.city.trim() || entry.line.trim() || entry.state.trim()),
+    addresses: input.addresses.filter(entry => entry.city.trim() || entry.line.trim() || entry.state.trim()).map(normalizeAddress),
     city: '',
     vertical: input.roles.includes('Cliente') ? input.vertical || undefined : undefined,
     contact: '',
@@ -167,12 +167,19 @@ export interface ClientRegistrationInput {
   legalName: string
   tradeName: string
   document: string
-  partnershipTenantId?: string
+  /** Empresa do cadastro interno que atende o cliente (Parceria). */
+  companyId?: string
   address: Omit<PartnerAddress, 'purpose'>
   contacts: PartnerContact[]
 }
 
-/** Salva de uma vez a aba Cadastro do cliente: dados gerais, endereço da sede, parceria e contatos. Cada campo mudado vai ao histórico. */
+export const PERSON_LABEL: Record<BusinessPartner['personType'], string> = { Jurídica: 'Pessoa jurídica', Física: 'Pessoa física' }
+const contactsKey = (contacts: PartnerContact[]) => JSON.stringify(contacts.map(entry => [entry.name ?? '', entry.phone ?? '', entry.email ?? '']))
+
+/**
+ * Salva de uma vez a aba Cadastro do cliente: dados gerais, endereço da sede, parceria e contatos.
+ * Cada campo mudado vai ao histórico como "Alteração de <campo> de A para B"; os contatos, como "Alteração de contatos".
+ */
 export function saveClientRegistration(state: ErpState, id: string, input: ClientRegistrationInput, actor: string) {
   const partner = findPartner(state, id)
   const country = partnerCountry(partner.country)
@@ -182,31 +189,55 @@ export function saveClientRegistration(state: ErpState, id: string, input: Clien
   if (existing) throw new DomainError(`Este documento já é de ${existing.name}`)
   const contacts = input.contacts.map(entry => ({ ...entry, name: entry.name.trim(), email: entry.email.trim(), phone: entry.phone.trim() })).filter(entry => entry.name || entry.email || entry.phone)
   if (contacts.some(entry => !entry.name)) throw new DomainError('Todo contato precisa de nome')
-  if (input.partnershipTenantId && !state.tenants.some(entry => entry.id === input.partnershipTenantId)) throw new DomainError('Empresa da parceria não encontrada')
+  if (input.companyId && !state.companies.some(entry => entry.id === input.companyId)) throw new DomainError('Empresa da parceria não encontrada')
   const seatIndex = partner.addresses.findIndex(entry => entry.purpose === 'Sede')
   const seat = seatIndex >= 0 ? partner.addresses[seatIndex] : partner.addresses[0]
   const address = { line: input.address.line.trim(), number: input.address.number?.trim() || undefined, district: input.address.district?.trim() || undefined, zip: input.address.zip?.trim() || undefined, city: input.address.city.trim(), state: input.address.state.trim().toUpperCase() }
+  const companyName = (id?: string) => state.companies.find(entry => entry.id === id)?.tradeName ?? ''
   const changes: [string, string, string][] = [
-    ['Nome fantasia', partner.tradeName, input.tradeName.trim() || input.legalName.trim()],
-    ['Razão social', partner.legalName, input.legalName.trim()],
-    ['Pessoa', partner.personType, input.personType],
-    ['CNPJ/CPF', partner.document, document],
-    ['Parceria', state.tenants.find(entry => entry.id === partner.partnershipTenantId)?.tradeName ?? '', state.tenants.find(entry => entry.id === input.partnershipTenantId)?.tradeName ?? ''],
-    ['Endereço', [seat?.line, seat?.number, seat?.district, seat?.zip, seat?.city, seat?.state].filter(Boolean).join(', '), [address.line, address.number, address.district, address.zip, address.city, address.state].filter(Boolean).join(', ')],
-    ['Contatos', partner.contacts.map(entry => entry.name).join(', '), contacts.map(entry => entry.name).join(', ')],
+    ['nome fantasia', partner.tradeName, input.tradeName.trim() || input.legalName.trim()],
+    ['razão social', partner.legalName, input.legalName.trim()],
+    ['pessoa', PERSON_LABEL[partner.personType], PERSON_LABEL[input.personType]],
+    ['CPF/CNPJ', partner.document, document],
+    ['parceria', companyName(partner.companyId), companyName(input.companyId)],
+    ['rua', seat?.line ?? '', address.line],
+    ['número', seat?.number ?? '', address.number ?? ''],
+    ['bairro', seat?.district ?? '', address.district ?? ''],
+    ['CEP', seat?.zip ?? '', address.zip ?? ''],
+    ['cidade', seat?.city ?? '', address.city],
+    ['estado', seat?.state ?? '', address.state],
   ]
-  Object.assign(partner, { legalName: input.legalName.trim(), tradeName: input.tradeName.trim() || input.legalName.trim(), personType: input.personType, document, partnershipTenantId: input.partnershipTenantId || undefined })
+  const contactsChanged = contactsKey(partner.contacts) !== contactsKey(contacts)
+  Object.assign(partner, { legalName: input.legalName.trim(), tradeName: input.tradeName.trim() || input.legalName.trim(), personType: input.personType, document, companyId: input.companyId || undefined })
   const hasAddress = address.line || address.city || address.state
   if (seatIndex >= 0) partner.addresses[seatIndex] = { purpose: 'Sede', ...address }
   else if (hasAddress) partner.addresses.unshift({ purpose: 'Sede', ...address })
   partner.contacts = contacts.map(entry => ({ ...entry, duty: entry.duty ?? '' }))
   mirror(partner)
-  for (const [field, before, after] of changes) if (before !== after) audit(partner, actor, `${field} alterado`, before || '—', after || '—')
+  for (const [field, before, after] of changes) if (before !== after) audit(partner, actor, `Alteração de ${field} de ${before || '—'} para ${after || '—'}`, before || '—', after || '—')
+  if (contactsChanged) audit(partner, actor, 'Alteração de contatos')
   return partner
 }
 
-/** O que falta no cadastro comercial do cliente. A tela destaca esses campos. */
-export function clientMissing(partner: BusinessPartner, ownerId?: string) {
+/**
+ * O que falta no cadastro do cliente: nome, documento, cidade, estado, contato e canal (e-mail ou telefone).
+ * São estes seis que marcam "Cadastro incompleto" e contam no aviso da ficha.
+ */
+export function clientMissing(partner: BusinessPartner) {
+  const seat = partner.addresses.find(entry => entry.purpose === 'Sede') ?? partner.addresses[0]
+  const main = partner.contacts[0]
+  const missing: string[] = []
+  if (!partner.legalName.trim()) missing.push('nome')
+  if (!partner.document.trim()) missing.push('documento')
+  if (!seat?.city) missing.push('cidade')
+  if (!seat?.state) missing.push('estado')
+  if (!main?.name) missing.push('contato')
+  if (!main?.email && !main?.phone) missing.push('canal')
+  return missing
+}
+
+/** Pendências do selo "Cadastro incompleto" da lista: os seis campos acima mais segmento, classe, vendedor e parceria. */
+export function clientPendencies(partner: BusinessPartner, ownerId?: string) {
   const seat = partner.addresses.find(entry => entry.purpose === 'Sede') ?? partner.addresses[0]
   const main = partner.contacts[0]
   const missing: string[] = []
@@ -215,18 +246,33 @@ export function clientMissing(partner: BusinessPartner, ownerId?: string) {
   if (!seat?.city) missing.push('cidade')
   if (!seat?.state) missing.push('estado')
   if (!partner.vertical) missing.push('segmento')
-  if (!partner.commercialClass || partner.commercialClass === 'A classificar') missing.push('classe')
+  if (!partner.commercialClass) missing.push('classe')
   if (!ownerId) missing.push('vendedor')
   if (!main?.name) missing.push('contato principal')
   if (!main?.email && !main?.phone) missing.push('e-mail ou telefone')
-  if (!partner.partnershipTenantId) missing.push('parceria')
+  if (!partner.companyId) missing.push('parceria')
   return missing
+}
+
+/** Endereço com os mesmos campos da ficha do cliente; número, bairro e CEP em branco não são gravados. */
+export function normalizeAddress(address: PartnerAddress): PartnerAddress {
+  return {
+    purpose: address.purpose, line: address.line.trim(), number: address.number?.trim() || undefined, district: address.district?.trim() || undefined,
+    zip: address.zip?.trim() || undefined, city: address.city.trim(), state: address.state.trim().toUpperCase(),
+  }
+}
+
+/** Logradouro, número e bairro numa linha; cidade, estado e CEP na outra. */
+export function addressLines(address: PartnerAddress) {
+  const street = [[address.line, address.number].filter(Boolean).join(', '), address.district].filter(Boolean).join(' · ')
+  const place = [address.city, address.state, address.zip ? `CEP ${address.zip}` : ''].filter(Boolean).join(' · ')
+  return { street, place }
 }
 
 export function addAddress(state: ErpState, id: string, address: PartnerAddress, actor: string) {
   const partner = findPartner(state, id)
   if (!address.city.trim() && !address.line.trim() && !address.state.trim()) throw new DomainError('Informe a cidade ou o logradouro')
-  partner.addresses.push(address)
+  partner.addresses.push(normalizeAddress(address))
   mirror(partner)
   audit(partner, actor, `Endereço incluído (${address.purpose})`)
   return partner
@@ -258,6 +304,21 @@ export function addPartnerPattern(state: ErpState, partnerId: string, actor: str
   const pattern: PartnerPattern = { id: freshId(state, 'PAD', takenIds(state)), name: `Padrão ${next}`, files: [] }
   list.push(pattern)
   audit(partner, actor, `${pattern.name} incluído`)
+  return pattern
+}
+
+/** Dados da empresa que o padrão atende. CNPJ, quando informado, tem 14 dígitos. */
+export function updatePartnerPattern(state: ErpState, partnerId: string, patternId: string, patch: Pick<PartnerPattern, 'cnpj' | 'companyName' | 'responsible'>, actor: string) {
+  const partner = findPartner(state, partnerId)
+  const pattern = patternsOf(partner).find(entry => entry.id === patternId)
+  if (!pattern) throw new DomainError('Padrão não encontrado')
+  const cnpj = patch.cnpj?.trim() ?? pattern.cnpj ?? ''
+  if (cnpj && digits(cnpj).length !== 14) throw new DomainError('O CNPJ do padrão tem 14 dígitos')
+  const next = { cnpj: cnpj || undefined, companyName: (patch.companyName ?? pattern.companyName ?? '').trim() || undefined, responsible: (patch.responsible ?? pattern.responsible ?? '').trim() || undefined }
+  const changed = (['cnpj', 'companyName', 'responsible'] as const).filter(key => (pattern[key] ?? '') !== (next[key] ?? ''))
+  if (!changed.length) return pattern
+  Object.assign(pattern, next)
+  audit(partner, actor, `${pattern.name}: dados da empresa atualizados`)
   return pattern
 }
 

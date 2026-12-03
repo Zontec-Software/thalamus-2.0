@@ -1,12 +1,19 @@
 import {
-  addSyncLog, advanceRequisition, approveInspection, confirmShipment, createMaintenance, finishOperation, invoiceOrder,
-  approveFirstPiece, pauseOperation, pickOp, planOrder, raiseAlert, rejectInspection, reportProduction, setClock, shipOrder,
-  startOperation, updateNonConformity, type ErpState,
+  addSyncLog, advanceRequisition, createMaintenance, finishOperation,
+  approveFirstPiece, pauseOperation, pickOp, planOrder, raiseAlert, reportProduction, setClock,
+  startOperation, updateNonConformity, addBusinessDays, addDays, nextId, now, receiveStock, today, type ErpState,
 } from '../domain/engine'
-import { defaultCatalog, ensureClassPath, seedPath, withCheckDigit } from '../domain/catalog'
+import { inspectionChecklist, registerInspection, type InspectionInput } from '../domain/quality'
+import { collectDispatch, invoiceDispatch, packShipment } from '../domain/shipping'
+import { createDirectProposal, moveSalesStage } from '../domain/commercial'
+import {
+  cancelPlannedOrder, createProductionArea, createStockProduction, generatePlannedOrder, planningLines, reservePlanningStock,
+} from '../domain/planning'
+import { defaultCatalog, ensureClassPath, missingAttributes, seedPath, withCheckDigit } from '../domain/catalog'
 import { FUNCTIONALITIES, profileCode, seededProfiles } from '../domain/access'
 import { seedCrmRoutine } from './seedCrm'
-import type { BusinessPartner, Item, PartnerRoleName, RegistryEntry, RegistryKind, RouteStep, SalesOrder } from '../types/domain'
+import { currentInstruction, instructionLines, serviceLabel } from '../domain/services'
+import type { BusinessPartner, Item, PartnerRoleName, Proposal, RegistryEntry, RegistryKind, RouteStep, SalesOrder, ServiceCatalogItem } from '../types/domain'
 
 const mp = (id: string, code: string, name: string, stock: number, minimum: number, cost: number, supplier: string, leadTimeDays: number): Item =>
   ({ id, code, name, type: '01', unit: 'kg', stock, minimum, cost, supplier, leadTimeDays, location: 'Silo / A-01' })
@@ -18,6 +25,80 @@ const se = (id: string, code: string, name: string, stock: number, moldId: strin
   ({ id, code, name, type, unit: 'un', stock, minimum: 50, cost: 6, moldId, cycleSeconds, cavities, bom: [{ itemId: resin, quantity: resinKg, loss: 3 }], location: 'Supermercado injeção' })
 
 const step = (id: string, name: string, resourceId: string, minutesPerUnit: number, instructions: string[], extra: Partial<RouteStep> = {}): RouteStep => ({ id, name, resourceId, minutesPerUnit, instructions, ...extra })
+
+const PRODUCTION_STAGES: [string, string][] = [
+  ['petp-gravacao', 'Gravação a laser'], ['petp-impressao', 'Impressão UV'], ['petp-preparacao', 'Preparação'], ['petp-montagem', 'Montagem'],
+  ['petp-encapsulamento', 'Encapsulamento'], ['petp-inspecao', 'Inspeção'], ['petp-finalizacao', 'Finalização'], ['petp-teste', 'Teste'],
+  ['petp-injecao', 'Injeção'], ['petp-corte', 'Corte a laser'], ['petp-furacao', 'Furação'], ['petp-usinagem', 'Usinagem'], ['petp-embalagem', 'Embalagem'],
+]
+
+const CREATED = '2026-08-01T12:00:00.000Z'
+
+/** Serviço de produção do banco: setor › subsetor › etapa › operação. A instrução sai do roteiro, em prepareCatalog. */
+const ps = (id: string, code: string, operation: string, sector: string, subsector: string, stage: string, standardSeconds?: number, extra: Partial<ServiceCatalogItem> = {}): ServiceCatalogItem => ({
+  id, tenantId: 'tenant-roboflex', code, name: operation, operation, productionSectorId: sector, productionSubsectorId: subsector, productionStageId: stage,
+  unit: 'un', status: 'Ativo', sellable: false, usableInServiceOrder: false, usableInRouting: true, place: 'Roboflex', executor: 'Própria',
+  standardSeconds, cost: 0, price: 0, instructions: [], ...extra,
+})
+
+function productionServices(): ServiceCatalogItem[] {
+  const man = 'pset-manufatura'
+  const pro = 'pset-producao'
+  return [
+    ps('sv-mont-imp', 'SV-PRO-005', 'Montagem mecânica Impact', man, 'psub-mecanica', 'petp-montagem', 240),
+    ps('sv-mont-min', 'SV-PRO-006', 'Montagem mecânica Mining', man, 'psub-mecanica', 'petp-montagem', 420),
+    ps('sv-mont-par', 'SV-PRO-007', 'Montagem mecânica parafusada', man, 'psub-mecanica', 'petp-montagem', 270),
+    ps('sv-sup', 'SV-PRO-008', 'Montagem do suporte', man, 'psub-mecanica', 'petp-montagem', 180),
+    ps('sv-kit', 'SV-PRO-009', 'Montagem do kit', man, 'psub-mecanica', 'petp-montagem', 120),
+    ps('sv-ele', 'SV-PRO-010', 'Instalação elétrica', man, 'psub-eletro', 'petp-montagem', 300),
+    ps('sv-tst', 'SV-PRO-011', 'Teste funcional', man, 'psub-eletro', 'petp-teste', 120),
+    ps('sv-ved', 'SV-PRO-012', 'Vedação IP65', man, 'psub-mecanica', 'petp-encapsulamento', 240),
+    ps('sv-est', 'SV-PRO-013', 'Teste de estanqueidade', man, 'psub-mecanica', 'petp-teste', 180),
+    ps('sv-emb-hard', 'SV-PRO-014', 'Embalagem Hard', man, 'psub-acabamento', 'petp-embalagem', 90),
+    ps('sv-emb-un', 'SV-PRO-015', 'Embalagem unitária', man, 'psub-acabamento', 'petp-embalagem', 60),
+    ps('sv-vpt', 'SV-PRO-016', 'Vedação portuária', man, 'psub-mecanica', 'petp-encapsulamento', 180),
+    ps('sv-reb', 'SV-PRO-017', 'Rebarbação', pro, 'psub-injecao', 'petp-finalizacao', 18),
+    ps('sv-grav', 'SV-PRO-018', 'Gravação a laser de etiqueta', man, 'psub-grafica', 'petp-gravacao', 45),
+    ps('sv-uv', 'SV-PRO-019', 'Impressão UV de logotipo', man, 'psub-grafica', 'petp-impressao', 40, {
+      instructions: [{
+        version: 1, text: '1. Posicionar a tampa no berço da impressora\n2. Imprimir o logotipo na posição do gabarito', author: 'Eduardo Freitas', createdAt: CREATED, origin: 'Instrução técnica',
+        steps: [
+          { id: 'sv-uv-p1', text: 'Posicionar a tampa no berço da impressora', images: [{ id: 'sv-uv-p1-i1', name: 'berco-impressora-uv.jpg' }] },
+          { id: 'sv-uv-p2', text: 'Imprimir o logotipo na posição do gabarito', images: [{ id: 'sv-uv-p2-i1', name: 'gabarito-logotipo.png' }] },
+        ],
+      }],
+    }),
+    ps('sv-encap', 'SV-PRO-020', 'Encapsulamento de placa', man, 'psub-eletro', 'petp-encapsulamento', undefined, {
+      instructions: [{
+        version: 1, text: '1. Limpar a placa com álcool isopropílico\n2. Aplicar resina no perímetro dos conectores', author: 'Eduardo Freitas', createdAt: CREATED, origin: 'Instrução técnica',
+        steps: [
+          { id: 'sv-encap-p1', text: 'Limpar a placa com álcool isopropílico', images: [] },
+          { id: 'sv-encap-p2', text: 'Aplicar resina no perímetro dos conectores', images: [] },
+        ],
+      }],
+    }),
+    ps('sv-fur', 'SV-PRO-021', 'Furação da base', pro, 'psub-usinagem', 'petp-furacao', 30, {
+      instructions: [{
+        version: 1, text: '1. Fixar a base no dispositivo\n2. Furar os quatro pontos de fixação', author: 'Eduardo Freitas', createdAt: CREATED, origin: 'Instrução técnica',
+        steps: [
+          { id: 'sv-fur-p1', text: 'Fixar a base no dispositivo', images: [] },
+          { id: 'sv-fur-p2', text: 'Furar os quatro pontos de fixação', images: [] },
+        ],
+      }],
+    }),
+  ]
+}
+
+/** Serviço do banco em cada operação do roteiro. A operação leva o nome, a instrução e a versão do serviço. */
+const ROUTING_SERVICES: Record<string, Record<string, string>> = {
+  'pa-a11-ext': { mec: 'sv-mont', ele: 'sv-ele', tst: 'sv-tst', emb: 'sv-emb-hard' },
+  'pa-a11-imp': { mec: 'sv-mont-imp', emb: 'sv-emb-un' },
+  'pa-s9-min': { mec: 'sv-mont-min', ved: 'sv-ved', ele: 'sv-ele', est: 'sv-est', emb: 'sv-emb-hard' },
+  'pa-lite-ipad': { mec: 'sv-sup', emb: 'sv-emb-un' },
+  'kf-frota': { kit: 'sv-kit' },
+  cst040435: { mec: 'sv-mont-par', emb: 'sv-emb-un' },
+  'se-bump-a11': { reb: 'sv-reb' },
+}
 
 const fe = (id: string, code: string, name: string, cost: number): Item =>
   ({ id, code, name, type: '08', unit: 'un', stock: 1, minimum: 0, cost, location: 'Ferramentaria' })
@@ -153,6 +234,7 @@ function baseState(): ErpState {
       {
         id: 'kt-vitrine', code: 'RF-10004', name: 'Kit vitrine Impact', type: '04', unit: 'un', stock: 0, minimum: 0, cost: 0, location: '—',
         bom: [{ itemId: 'pa-a11-imp', quantity: 1 }, { itemId: 'cp-pelic', quantity: 2 }],
+        kitServices: [{ serviceId: 'sv-inst', quantity: 1 }],
       },
       {
         id: 'kf-frota', code: 'RF-10006', name: 'Kit frota Impact', type: '04', unit: 'kit', stock: 0, minimum: 0, cost: 0, location: 'Expedição E-01',
@@ -251,40 +333,61 @@ function baseState(): ErpState {
     ],
     supplierHomologations: [],
     partners: [
-      bp({ id: 'c1', name: 'Mineradora Horizonte', document: '12.345.678/0001-10', roles: ['Cliente'], city: 'Itabira, MG', contact: 'Marcelo Dias', email: 'marcelo.dias@cliente.com', vertical: 'Mineração', abcClass: 'A', abcDecidedBy: 'Camila Nunes', abcDecidedAt: '2026-01-15T12:00:00.000Z', patterns: [{ id: 'PAD-1', name: 'Padrão 1', files: [{ id: 'ARQ-1', name: 'logotipo-horizonte.pdf', size: 184320, mime: 'application/pdf', at: '2026-08-12T12:00:00.000Z' }] }, { id: 'PAD-2', name: 'Padrão 2', files: [] }], contacts: [{ name: 'Marcelo Dias', duty: 'Operação', phone: '(31) 98800-1200', email: 'marcelo.dias@cliente.com' }, { name: 'Ana Ribeiro', duty: 'Compras', phone: '(31) 98800-1210', email: 'ana.ribeiro@cliente.com' }] }),
-      bp({ id: 'c2', name: 'Translog Brasil', document: '23.456.789/0001-20', roles: ['Cliente', 'Transportadora'], city: 'Contagem, MG', contact: 'Bianca Alves', email: 'bianca@translog.com.br', vertical: 'Logística' }),
+      bp({ id: 'c1', name: 'Mineradora Horizonte', document: '12.345.678/0001-10', roles: ['Cliente'], city: 'Itabira, MG', contact: 'Marcelo Dias', email: 'marcelo.dias@cliente.com', vertical: 'Mineração', companyId: 'EMP-1', abcClass: 'A', abcDecidedBy: 'Camila Nunes', abcDecidedAt: '2026-01-15T12:00:00.000Z', patterns: [{ id: 'PAD-1', name: 'Padrão 1', cnpj: '12.345.678/0001-10', companyName: 'Mineradora Horizonte S.A. · Mina Norte', responsible: 'Marcelo Dias', files: [{ id: 'ARQ-1', name: 'logotipo-horizonte.pdf', size: 184320, mime: 'application/pdf', at: '2026-08-12T12:00:00.000Z' }] }, { id: 'PAD-2', name: 'Padrão 2', cnpj: '12.345.678/0002-00', companyName: 'Mineradora Horizonte S.A. · Usina', responsible: 'Ana Ribeiro', files: [] }], audit: [{ at: '2026-09-02T14:00:00.000Z', actor: 'Camila Nunes', text: 'Alteração de bairro de — para Centro' }, { at: '2026-09-18T10:30:00.000Z', actor: 'Camila Nunes', text: 'Alteração de contatos' }], contacts: [{ name: 'Marcelo Dias', duty: 'Operação', phone: '(31) 98800-1200', email: 'marcelo.dias@cliente.com' }, { name: 'Ana Ribeiro', duty: 'Compras', phone: '(31) 98800-1210', email: 'ana.ribeiro@cliente.com' }] }),
+      bp({ id: 'c2', name: 'Translog Brasil', document: '23.456.789/0001-20', roles: ['Cliente', 'Transportadora'], city: 'Contagem, MG', contact: 'Bianca Alves', email: 'bianca@translog.com.br', vertical: 'Logística', companyId: 'EMP-1' }),
       bp({ id: 't1', name: 'Rodonaves', document: '81.111.111/0001-81', roles: ['Transportadora'], city: 'Ribeirão Preto, SP', contact: 'Paulo Vieira', email: 'paulo@rodonaves.com.br' }),
       bp({ id: 't2', name: 'Braspress', document: '82.222.222/0001-82', roles: ['Transportadora'], city: 'Guarulhos, SP', contact: 'Sandra Melo', email: 'sandra@braspress.com.br' }),
-      bp({ id: 'c3', name: 'Agro Vale Verde', document: '34.567.890/0001-30', roles: ['Cliente'], city: 'Rio Verde, GO', contact: 'Rui Prado', email: 'rui@agrovale.com.br', vertical: 'Agro' }),
-      bp({ id: 'c4', name: 'Hotel Serra Azul', document: '45.678.901/0001-40', roles: ['Cliente'], city: 'Gramado, RS', contact: 'Lívia Costa', email: 'livia@serraazul.com.br', vertical: 'Varejo' }),
-      bp({ id: 'c5', name: 'Porto Leste', document: '56.789.012/0001-50', roles: ['Cliente'], city: 'Vitória, ES', contact: 'Fábio Luz', email: 'fabio@portoleste.com.br', vertical: 'Logística' }),
+      bp({ id: 'c3', name: 'Agro Vale Verde', document: '34.567.890/0001-30', roles: ['Cliente'], city: 'Rio Verde, GO', contact: 'Rui Prado', email: 'rui@agrovale.com.br', vertical: 'Agronegócio', companyId: 'EMP-1' }),
+      bp({ id: 'c4', name: 'Hotel Serra Azul', document: '45.678.901/0001-40', roles: ['Cliente'], city: 'Gramado, RS', contact: 'Lívia Costa', email: 'livia@serraazul.com.br', vertical: 'Indústria', companyId: 'EMP-2' }),
+      bp({ id: 'c5', name: 'Porto Leste', document: '56.789.012/0001-50', roles: ['Cliente'], city: 'Vitória, ES', contact: 'Fábio Luz', email: 'fabio@portoleste.com.br', vertical: 'Logística', companyId: 'EMP-1' }),
       bp({
-        id: 'c7', name: 'Metalúrgica Horizonte', legalName: 'Metalúrgica Horizonte Ltda', document: '41.205.318/0001-07', roles: ['Cliente'], city: 'Betim, MG', contact: 'Renata Moura', email: 'renata.moura@metalurgicahorizonte.com.br', vertical: 'Indústria',
+        id: 'c7', name: 'Metalúrgica Horizonte', legalName: 'Metalúrgica Horizonte Ltda', document: '41.205.318/0001-07', roles: ['Cliente'], city: 'Betim, MG', contact: 'Renata Moura', email: 'renata.moura@metalurgicahorizonte.com.br', vertical: 'Siderurgia', companyId: 'EMP-1',
         contacts: [{ name: 'Renata Moura', duty: 'Engenharia industrial', phone: '(31) 3591-2200', email: 'renata.moura@metalurgicahorizonte.com.br' }, { name: 'Otávio Lins', duty: 'Compras', phone: '(31) 3591-2210', email: 'compras@metalurgicahorizonte.com.br' }],
-        addresses: [{ purpose: 'Sede', line: 'Av. das Indústrias, 1800', city: 'Betim', state: 'MG' }, { purpose: 'Entrega', line: 'Av. das Indústrias, 1800 · Portaria 2', city: 'Betim', state: 'MG' }],
+        addresses: [
+          { purpose: 'Sede', line: 'Av. das Indústrias', number: '1800', district: 'Distrito Industrial Paulo Camilo', zip: '32669-000', city: 'Betim', state: 'MG' },
+          { purpose: 'Entrega', line: 'Av. das Indústrias · Portaria 2', number: '1800', district: 'Distrito Industrial Paulo Camilo', zip: '32669-000', city: 'Betim', state: 'MG' },
+        ],
       }),
-      bp({ id: 'c6', name: 'Rede Varejo Prime', document: '67.890.123/0001-60', roles: ['Cliente'], city: 'São Paulo, SP', contact: 'Nina Lopes', email: 'nina@varejoprime.com.br', vertical: 'Varejo' }),
+      bp({ id: 'c6', name: 'Rede Varejo Prime', document: '67.890.123/0001-60', roles: ['Cliente'], city: 'São Paulo, SP', contact: 'Nina Lopes', email: 'nina@varejoprime.com.br', vertical: 'Indústria' }),
       bp({ id: 'f1', name: 'Polímeros Minas', document: '71.111.111/0001-11', roles: ['Fornecedor'], city: 'Betim, MG', contact: 'César Mota', email: 'vendas@polimerosminas.com.br' }),
       bp({ id: 'f2', name: 'TecnoPoli', document: '72.222.222/0001-22', roles: ['Fornecedor'], city: 'Campinas, SP', contact: 'Bia Lima', email: 'bia@tecnopoli.com.br' }),
       bp({ id: 'f3', name: 'EletroSul Componentes', document: '73.333.333/0001-33', roles: ['Fornecedor'], city: 'Joinville, SC', contact: 'Luiz Reis', email: 'luiz@eletrosul.com.br' }),
       bp({
-        id: 'p-norte', name: 'Oficina Norte', legalName: 'Oficina Norte Ltda', tradeName: 'Oficina Norte', document: '08.444.555/0001-66', roles: ['Cliente', 'Fornecedor'], city: 'Sabará, MG', contact: 'Helena Prado', email: 'helena@oficinanorte.com.br', vertical: 'Indústria',
+        id: 'p-norte', name: 'Oficina Norte', legalName: 'Oficina Norte Ltda', tradeName: 'Oficina Norte', document: '08.444.555/0001-66', roles: ['Cliente', 'Fornecedor'], city: 'Sabará, MG', contact: 'Helena Prado', email: 'helena@oficinanorte.com.br', vertical: 'Indústria', companyId: 'EMP-1',
         contacts: [{ name: 'Helena Prado', duty: 'Comercial', phone: '31 3333-1000', email: 'helena@oficinanorte.com.br' }, { name: 'Ivo Prado', duty: 'Financeiro', phone: '31 3333-1001', email: 'ivo@oficinanorte.com.br' }],
         addresses: [{ purpose: 'Sede', line: 'Rua do Comércio, 40', city: 'Sabará', state: 'MG' }, { purpose: 'Entrega', line: 'Rua do Comércio, 40', city: 'Sabará', state: 'MG' }],
       }),
     ],
     productRevisions: [
-      { id: 'rev-a11-c', itemId: 'pa-a11-ext', code: 'C', status: 'Liberada', createdAt: '2026-08-02T10:00:00.000Z', releasedAt: '2026-08-10T14:00:00.000Z', releasedBy: 'Eduardo Freitas', checklist: [{ label: 'Cadastro', done: true }, { label: 'Estrutura', done: true }, { label: 'Roteiro', done: true }, { label: 'Fiscal', done: true }], notes: 'Reforço do alojamento do conector.' },
-      { id: 'rev-a11-d', itemId: 'pa-a11-ext', code: 'D', status: 'Rascunho', createdAt: '2026-10-13T10:00:00.000Z', checklist: [{ label: 'Cadastro', done: true }, { label: 'Estrutura', done: true }, { label: 'Roteiro', done: false }, { label: 'Fiscal', done: true }], notes: 'Nova vedação para uso portuário.' },
-      { id: 'rev-impact-b', itemId: 'pa-a11-imp', code: 'B', status: 'Liberada', createdAt: '2026-07-01T10:00:00.000Z', releasedAt: '2026-07-09T10:00:00.000Z', releasedBy: 'Eduardo Freitas', checklist: [{ label: 'Cadastro', done: true }, { label: 'Estrutura', done: true }, { label: 'Roteiro', done: true }], notes: 'Versão vigente.' },
+      { id: 'rev-a11-c', itemId: 'pa-a11-ext', code: 'C', status: 'Liberada', createdAt: '2026-08-02T10:00:00.000Z', releasedAt: '2026-08-10T14:00:00.000Z', releasedBy: 'Eduardo Freitas', notes: 'Reforço do alojamento do conector.' },
+      { id: 'rev-a11-d', itemId: 'pa-a11-ext', code: 'D', status: 'Rascunho', createdAt: '2026-10-13T10:00:00.000Z', notes: 'Nova vedação para uso portuário.' },
+      { id: 'rev-impact-b', itemId: 'pa-a11-imp', code: 'B', status: 'Liberada', createdAt: '2026-07-01T10:00:00.000Z', releasedAt: '2026-07-09T10:00:00.000Z', releasedBy: 'Eduardo Freitas', notes: 'Versão vigente.' },
     ],
     engineeringChanges: [],
+    revisionRequests: [],
     services: [
-      { id: 'sv-mont', tenantId: 'tenant-roboflex', code: 'SV-PRO-001', name: 'Montagem mecânica de case', unit: 'hora', status: 'Ativo', sellable: false, usableInServiceOrder: false, usableInRouting: true, place: 'Roboflex', executor: 'Própria', sectorId: 'sec-pro', teamLabel: 'Montagem', estimatedMinutes: 60, cost: 52, price: 0, instructions: [{ version: 1, text: 'Montar o case na sequência do roteiro e conferir o encaixe no gabarito.', author: 'Carga inicial', createdAt: '2026-08-01T12:00:00.000Z', origin: 'Carga inicial' }] },
-      { id: 'sv-prev', tenantId: 'tenant-roboflex', code: 'SV-MAN-002', name: 'Preventiva em injetora', unit: 'hora', status: 'Ativo', sellable: false, usableInServiceOrder: true, usableInRouting: false, place: 'Roboflex', executor: 'Própria', sectorId: 'sec-ser', teamLabel: 'Manutenção', estimatedMinutes: 180, cost: 95, price: 0, instructions: [{ version: 1, text: 'Executar o plano preventivo da injetora e registrar o que foi encontrado.', author: 'Carga inicial', createdAt: '2026-08-01T12:00:00.000Z', origin: 'Carga inicial' }] },
-      { id: 'sv-campo', tenantId: 'tenant-roboflex', code: 'SV-AST-003', name: 'Visita técnica em campo', unit: 'visita', status: 'Ativo', sellable: true, usableInServiceOrder: true, usableInRouting: false, place: 'Cliente', executor: 'Própria', sectorId: 'sec-ser', teamLabel: 'Assistência', estimatedMinutes: 240, cost: 320, price: 480, instructions: [{ version: 1, text: 'Atender no cliente, testar o produto e registrar o relatório da visita.', author: 'Carga inicial', createdAt: '2026-08-01T12:00:00.000Z', origin: 'Carga inicial' }] },
+      { id: 'sv-mont', tenantId: 'tenant-roboflex', code: 'SV-PRO-001', name: 'Montagem mecânica', operation: 'Montagem mecânica', productionSectorId: 'pset-manufatura', productionSubsectorId: 'psub-mecanica', productionStageId: 'petp-montagem', unit: 'hora', status: 'Ativo', sellable: false, usableInServiceOrder: false, usableInRouting: true, place: 'Roboflex', executor: 'Própria', sectorId: 'sec-pro', teamLabel: 'Montagem', standardSeconds: 360, cost: 52, price: 0, instructions: [] },
+      { id: 'sv-prev', tenantId: 'tenant-roboflex', code: 'SV-MAN-002', name: 'Preventiva em injetora', unit: 'hora', status: 'Ativo', sellable: false, usableInServiceOrder: true, usableInRouting: false, place: 'Roboflex', executor: 'Própria', sectorId: 'sec-ser', teamLabel: 'Manutenção', standardSeconds: 10800, cost: 95, price: 0, instructions: [{ version: 1, text: 'Executar o plano preventivo da injetora e registrar o que foi encontrado.', author: 'Carga inicial', createdAt: '2026-08-01T12:00:00.000Z', origin: 'Carga inicial' }] },
+      { id: 'sv-campo', tenantId: 'tenant-roboflex', code: 'SV-AST-003', name: 'Visita técnica em campo', unit: 'visita', status: 'Ativo', sellable: true, usableInServiceOrder: true, usableInRouting: false, place: 'Cliente', executor: 'Própria', sectorId: 'sec-ser', teamLabel: 'Assistência', standardSeconds: 14400, cost: 320, price: 480, instructions: [{ version: 1, text: 'Atender no cliente, testar o produto e registrar o relatório da visita.', author: 'Carga inicial', createdAt: '2026-08-01T12:00:00.000Z', origin: 'Carga inicial' }] },
       { id: 'sv-lab', tenantId: 'tenant-roboflex', code: 'SV-TER-004', name: 'Ensaio IP65 em laboratório', unit: 'un', status: 'Ativo', sellable: true, usableInServiceOrder: false, usableInRouting: false, place: 'Outro', executor: 'Terceirizado', datasheetName: 'IP65-datasheet.pdf', supplierId: 'f3', cost: 850, price: 1200, instructions: [] },
+      { id: 'sv-inst', tenantId: 'tenant-roboflex', code: 'SV-AST-005', name: 'Instalação da vitrine no ponto de venda', unit: 'un', status: 'Ativo', sellable: true, usableInServiceOrder: true, usableInRouting: false, place: 'Cliente', executor: 'Própria', sectorId: 'sec-ser', teamLabel: 'Assistência', standardSeconds: 2700, cost: 35, price: 60, instructions: [] },
+      ...productionServices(),
     ],
+    productionSectors: [
+      { id: 'pset-manufatura', tenantId: 'tenant-roboflex', name: 'Manufatura' },
+      { id: 'pset-producao', tenantId: 'tenant-roboflex', name: 'Produção' },
+    ],
+    productionSubsectors: [
+      { id: 'psub-grafica', tenantId: 'tenant-roboflex', sectorId: 'pset-manufatura', name: 'Gráfica' },
+      { id: 'psub-mecanica', tenantId: 'tenant-roboflex', sectorId: 'pset-manufatura', name: 'Mecânica' },
+      { id: 'psub-acabamento', tenantId: 'tenant-roboflex', sectorId: 'pset-manufatura', name: 'Acabamento' },
+      { id: 'psub-eletro', tenantId: 'tenant-roboflex', sectorId: 'pset-manufatura', name: 'Eletroeletrônica' },
+      { id: 'psub-pintura', tenantId: 'tenant-roboflex', sectorId: 'pset-manufatura', name: 'Pintura' },
+      { id: 'psub-injecao', tenantId: 'tenant-roboflex', sectorId: 'pset-producao', name: 'Injeção' },
+      { id: 'psub-usinagem', tenantId: 'tenant-roboflex', sectorId: 'pset-producao', name: 'Usinagem' },
+      { id: 'psub-ferramentaria', tenantId: 'tenant-roboflex', sectorId: 'pset-producao', name: 'Ferramentaria' },
+    ],
+    productionStages: PRODUCTION_STAGES.map(([id, name]) => ({ id, tenantId: 'tenant-roboflex', name })),
     demands: [
       { id: 'DM-104', kind: 'Material', itemId: 'mp-tpu', description: 'TPU para OP urgente', quantity: 38, origin: 'OP', originId: 'OP-24035', neededBy: '2026-10-18', priority: 'Urgente', status: 'Em atendimento', assigneeRole: 'Compras', requester: 'u5', purchaseOrderId: 'PC-7310', supplierId: 'f2', estimatedCost: 1660, notes: 'Sem TPU a OP de montagem para no dia 18.', createdAt: '2026-10-15T07:30:00.000Z' },
       { id: 'DM-103', kind: 'Serviço', serviceId: 'sv-lab', description: 'Ensaio externo do projeto Mining S10', quantity: 1, origin: 'Projeto', originId: 'PRJ-26-014', neededBy: '2026-10-24', priority: 'Alta', status: 'Em atendimento', assigneeRole: 'Compras', requester: 'u13', projectId: 'PRJ-26-014', supplierId: 'f3', estimatedCost: 850, notes: 'Laboratório credenciado; ensaio IP65 com 6 amostras do protótipo.', createdAt: '2026-10-14T13:00:00.000Z' },
@@ -292,6 +395,7 @@ function baseState(): ErpState {
       { id: 'DM-105', kind: 'Serviço', serviceId: 'sv-prev', description: 'Revisão do cilindro da Injetora 03', quantity: 100, origin: 'Manutenção', neededBy: '2026-10-28', priority: 'Alta', status: 'Aberta', assigneeRole: 'Compras', requester: 'u11', estimatedCost: 9500, budgetCategoryId: 'BC-OPER', budgetPeriod: '2026-10', createdAt: '2026-10-18T09:00:00.000Z' },
       { id: 'DM-106', kind: 'Material', itemId: 'mp-abs', description: 'Baixa de lote reprovado na inspeção', quantity: 1, origin: 'Manual', neededBy: '2026-10-20', priority: 'Alta', status: 'Aberta', assigneeRole: 'Qualidade', requester: 'u11', estimatedCost: 150000, budgetCategoryId: 'BC-PERDAS', budgetPeriod: '2026-10', createdAt: '2026-10-19T09:00:00.000Z' },
       { id: 'DM-107', kind: 'Material', itemId: 'cp-cabo', description: 'Cabo para o protótipo do pátio', quantity: 4, origin: 'Oportunidade', originId: 'OPP-26043', neededBy: '2026-11-05', priority: 'Normal', status: 'Aberta', assigneeRole: 'Compras', requester: 'u12', estimatedCost: 56, createdAt: '2026-10-16T15:00:00.000Z' },
+      { id: 'DM-108', kind: 'Material', itemId: 'pa-a11-ext', description: 'Case Extreme · Samsung Tab A11 para teste no pátio', quantity: 2, unitPrice: 520, origin: 'Oportunidade', originId: 'OPP-26043', neededBy: '2026-11-12', priority: 'Normal', status: 'Aberta', assigneeRole: 'Compras', requester: 'u12', estimatedCost: 1040, createdAt: '2026-10-17T10:00:00.000Z' },
     ],
     purchaseOrders: [
       { id: 'PC-7310', supplierId: 'f2', demandIds: ['DM-104'], itemId: 'mp-tpu', quantity: 40, received: 20, unitPrice: 41.5, promisedDate: '2026-10-17', status: 'Recebido parcial', quotes: [{ supplierId: 'f2', unitPrice: 41.5, leadDays: 2, selected: true }, { supplierId: 'f1', unitPrice: 39.8, leadDays: 7, selected: false }], budgetId: 'ORC-MAT-10', createdAt: '2026-10-14T14:00:00.000Z' },
@@ -305,16 +409,17 @@ function baseState(): ErpState {
       { id: 'OPP-26039', tenantId: 'tenant-roboflex', partnerId: 'c5', title: 'Cases da safra anterior', ownerId: 'u12', stage: 'Perdido', temperature: 'Frio', value: 22000, mrr: 0, probability: 0, lossReason: 'Preço', nextAction: '—', expectedClose: '2026-09-30', source: 'Indicação', contact: 'Fábio Luz', segment: 'Logística', dealType: 'Venda', createdAt: '2026-08-12T09:00:00.000Z', activities: [] },
       { id: 'OPP-26047', tenantId: 'tenant-roboflex', partnerId: 'c7', title: 'Tablets na produção · cases e bases', ownerId: 'u12', stage: 'Proposta', temperature: 'Quente', value: 4704, mrr: 392, probability: 55, statusNote: 'Achou a Roboflex pelo site. Proposta com 18% de desconto aguarda aprovação do gestor.', nextAction: 'Confirmar compatibilidade com o SM-X133 e o ambiente com óleo', expectedClose: '2026-11-28', source: 'Site', contact: 'Renata Moura', email: 'renata.moura@metalurgicahorizonte.com.br', segment: 'Indústria', dealType: 'Venda', itemIds: ['cst040435', 'bse040021'], quantity: 24, createdAt: '2026-10-21T10:00:00.000Z', notes: '12 cases Impact parafusadas para Tab A11 SM-X133 e 12 bases adesivas tamanho C, sujeitas à confirmação técnica de compatibilidade com os tablets e o ambiente.', activities: [{ id: 'act-mh-1', at: '2026-11-12T10:00:00.000Z', type: 'Tarefa', text: 'Validar compatibilidade técnica', details: 'Engenharia confirma o encaixe do SM-X133 e a fixação da base adesiva em chapa pintada.', done: false }] },
       { id: 'OPP-26048', tenantId: 'tenant-roboflex', partnerId: 'c7', title: 'Case personalizada para o MH-IND-10', ownerId: 'u12', stage: 'Levantamento', temperature: 'Morno', value: 48000, mrr: 0, probability: 35, statusNote: 'Produto inexistente. P&D avalia a viabilidade no PRJ-26-021.', nextAction: 'Aguardar parecer de viabilidade do P&D', expectedClose: '2027-02-15', source: 'Site', contact: 'Renata Moura', segment: 'Indústria', dealType: 'Venda', itemIds: ['mh-pd-001'], quantity: 40, createdAt: '2026-10-21T10:30:00.000Z', notes: 'Tablet industrial próprio do cliente, fora do catálogo. Depende de análise e possível desenvolvimento.', activities: [] },
-      { id: 'OPP-26049', tenantId: 'tenant-roboflex', partnerId: 'c7', title: 'Locação de unidade de demonstração', ownerId: 'u12', stage: 'Qualificação', temperature: 'Morno', value: 900, mrr: 450, probability: 20, statusNote: 'Quer testar uma unidade antes da compra. Depende de disponibilidade e condições.', nextAction: 'Aprovar o contrato LC-1', expectedClose: '2026-11-18', source: 'Site', contact: 'Renata Moura', segment: 'Indústria', dealType: 'Locação', createdAt: '2026-10-21T11:00:00.000Z', activities: [] },
+      { id: 'OPP-26049', tenantId: 'tenant-roboflex', companyId: 'EMP-3', partnerId: 'c7', title: 'Locação de unidade de demonstração', ownerId: 'u12', stage: 'Qualificação', temperature: 'Morno', value: 900, mrr: 450, probability: 20, statusNote: 'Quer testar uma unidade antes da compra. Depende de disponibilidade e condições.', nextAction: 'Aprovar o contrato LC-1', expectedClose: '2026-11-18', source: 'Site', contact: 'Renata Moura', segment: 'Indústria', dealType: 'Locação', createdAt: '2026-10-21T11:00:00.000Z', activities: [] },
     ],
     salesGoals: [
-      { tenantId: 'tenant-roboflex', year: 2026, amount: 40000000 },
+      { tenantId: 'tenant-roboflex', companyId: 'EMP-1', year: 2026, amount: 40000000 },
     ],
-    sellerLinks: [], effortRules: [], effortRecords: [], saleInvoices: [], channelCases: [],
+    sellerLinks: [], effortRules: [], effortRecords: [], saleInvoices: [], channelCases: [], legacyImportIssues: [],
     proposals: [
-      { id: 'PROP-26018', opportunityId: 'OPP-26042', partnerId: 'c1', lines: [{ itemId: 'pa-s9-min', description: 'Case Mining · Galaxy Tab S9 FE', quantity: 120, unitPrice: 745, patternId: 'PAD-1' }, { itemId: 'pa-a11-ext', description: 'Case Extreme · Samsung Tab A11', quantity: 24, unitPrice: 520 }, { serviceId: 'sv-campo', description: 'Implantação em campo', quantity: 2, unitPrice: 1200 }], discount: 2, paymentTerms: '28/56 dias', validUntil: '2026-12-04', suggestedDate: '2026-11-28', status: 'Enviada', createdAt: '2026-10-13T14:00:00.000Z', fiscalScenario: '1 - Venda direta', transport: { freightType: '1 - Contratação', packaging: 'Caixa de papelão', volumes: 6 } },
-      { id: 'PROP-26019', opportunityId: 'OPP-26043', partnerId: 'c5', lines: [{ itemId: 'pa-a11-ext', description: 'Case Extreme · Samsung Tab A11', quantity: 60, unitPrice: 520 }], discount: 0, paymentTerms: '28 dias', validUntil: '2026-11-02', suggestedDate: '2026-11-20', status: 'Rascunho', createdAt: '2026-10-15T10:00:00.000Z', fiscalScenario: '1 - Venda direta' },
-      { id: 'PROP-26020', opportunityId: 'OPP-26047', partnerId: 'c7', lines: [{ itemId: 'cst040435', description: 'Case Impact Parafusada · Samsung Tab A11 SM-X133', quantity: 12, unitPrice: 389 }, { itemId: 'bse040021', description: 'Base Adesiva Tamanho C', quantity: 12, unitPrice: 89 }], discount: 18, paymentTerms: '28/56 dias', validUntil: '2026-12-15', suggestedDate: '2026-12-10', status: 'Em aprovação', version: 1, createdBy: 'Camila Nunes', approvalRequestedBy: 'Camila Nunes', createdAt: '2026-10-22T15:00:00.000Z', fiscalScenario: '1 - Venda direta' },
+      { id: 'PROP-26042-v2', rootId: 'PROP-26042', version: 2, companyId: 'EMP-1', opportunityId: 'OPP-26042', partnerId: 'c1', lines: [{ itemId: 'pa-s9-min', description: 'Case Mining · Galaxy Tab S9 FE', quantity: 120, unitPrice: 745, patternId: 'PAD-1' }, { itemId: 'pa-a11-ext', description: 'Case Extreme · Samsung Tab A11', quantity: 24, unitPrice: 520 }, { serviceId: 'sv-campo', description: 'Implantação em campo', quantity: 2, unitPrice: 1200 }], discount: 2, paymentTerms: '28/56 dias', validUntil: '2026-12-04', suggestedDate: '2026-11-28', status: 'Enviada', createdBy: 'Camila Nunes', createdAt: '2026-10-13T14:00:00.000Z', fiscalScenario: '1 - Venda direta', transport: { freightType: '1 - Contratação', packaging: 'Caixa de papelão', volumes: 6 } },
+      { id: 'PROP-26042', version: 1, companyId: 'EMP-1', opportunityId: 'OPP-26042', partnerId: 'c1', lines: [{ itemId: 'pa-s9-min', description: 'Case Mining · Galaxy Tab S9 FE', quantity: 100, unitPrice: 760, patternId: 'PAD-1' }, { itemId: 'pa-a11-ext', description: 'Case Extreme · Samsung Tab A11', quantity: 24, unitPrice: 520 }], discount: 0, paymentTerms: '28 dias', validUntil: '2026-10-09', suggestedDate: '2026-11-28', status: 'Cancelada', cancelReason: 'Substituída pela versão 2', createdBy: 'Camila Nunes', createdAt: '2026-09-30T14:00:00.000Z', fiscalScenario: '1 - Venda direta' },
+      { id: 'PROP-26043', companyId: 'EMP-1', opportunityId: 'OPP-26043', partnerId: 'c5', lines: [{ itemId: 'pa-a11-ext', description: 'Case Extreme · Samsung Tab A11', quantity: 60, unitPrice: 520 }], discount: 0, paymentTerms: '28 dias', validUntil: '2026-11-02', suggestedDate: '2026-11-20', status: 'Rascunho', createdAt: '2026-10-15T10:00:00.000Z', fiscalScenario: '1 - Venda direta' },
+      { id: 'PROP-26047', companyId: 'EMP-1', opportunityId: 'OPP-26047', partnerId: 'c7', lines: [{ itemId: 'cst040435', description: 'Case Impact Parafusada · Samsung Tab A11 SM-X133', quantity: 12, unitPrice: 389 }, { itemId: 'bse040021', description: 'Base Adesiva Tamanho C', quantity: 12, unitPrice: 89 }], discount: 18, paymentTerms: '28/56 dias', validUntil: '2026-12-15', suggestedDate: '2026-12-10', status: 'Em aprovação', version: 1, createdBy: 'Camila Nunes', approvalRequestedBy: 'Camila Nunes', createdAt: '2026-10-22T15:00:00.000Z', fiscalScenario: '1 - Venda direta' },
     ],
     technicalServiceOrders: [
       { id: 'AT-26018', partnerId: 'c2', salesOrderId: 'PV-2026-1033', productionOrderId: 'OP-24031', assetSerial: 'RF26-001842', description: 'Conector de carga intermitente em duas unidades', warranty: true, chargeable: false, technicianId: 'u15', scheduledFor: '2026-10-16', status: 'Agendada', usedItemIds: [], channel: 'Telefone', contact: 'Bianca Alves', diagnosis: 'Placa do conector com solda fria; trocar a placa nas duas unidades.', parts: [{ itemId: 'cp-placa', quantity: 2, consumed: false }], demandIds: ['DM-102'], createdAt: '2026-10-15T08:00:00.000Z' },
@@ -324,6 +429,9 @@ function baseState(): ErpState {
       { id: 'PRJ-26-021', name: 'Case personalizada MH-IND-10', kind: 'Produto novo', scope: 'P&D', priority: 'Alta', ownerId: 'u13', partnerId: 'c7', status: 'Em andamento', startDate: '2026-10-21', endDate: '2027-01-29', itemId: 'mh-pd-001', opportunityId: 'OPP-26048', memberIds: ['u13', 'u12'], description: 'Avaliar se é viável um case para o tablet industrial MH-IND-10 da Metalúrgica Horizonte, que não existe no catálogo. O item MH-PD-001 tem código provisório e fica bloqueado para venda até a Engenharia liberar a estrutura.', risks: ['Cliente ainda não enviou a unidade do tablet para medição', 'Pode exigir molde novo'], milestones: [{ id: 'm6', title: 'Receber tablet para medição', dueDate: '2026-11-06', done: true, doneAt: '2026-11-05' }, { id: 'm7', title: 'Parecer de viabilidade', dueDate: '2026-11-20', done: false }, { id: 'm8', title: 'Protótipo aprovado pelo cliente', dueDate: '2027-01-15', done: false }] },
       { id: 'PRJ-26-014', name: 'Case Mining Galaxy Tab S10', kind: 'Produto novo', scope: 'P&D', priority: 'Normal', ownerId: 'u13', partnerId: 'c1', status: 'Em andamento', startDate: '2026-09-15', endDate: '2026-12-18', budgetId: 'ORC-PD-10', itemId: 'pa-s9-min', opportunityId: 'OPP-26042', memberIds: ['u13', 'u12', 'u5'], description: 'Nova versão do case Mining para o Galaxy Tab S10, puxada pela renovação da mina Norte. Reaproveita a borda do S9 e muda o encaixe da câmera.', risks: ['Ensaio IP65 depende de laboratório externo', 'Molde da tampa precisa de ajuste de 0,3 mm'], milestones: [{ id: 'm1', title: 'Requisitos aprovados', dueDate: '2026-09-30', done: true, doneAt: '2026-09-29' }, { id: 'm2', title: 'Protótipo funcional', dueDate: '2026-10-25', done: false }, { id: 'm3', title: 'Validação em campo', dueDate: '2026-11-20', done: false }] },
       { id: 'PRJ-26-011', name: 'Redução de setup molde A11', kind: 'Melhoria', scope: 'Corporativo', ownerId: 'u5', memberIds: ['u5', 'u11'], description: 'Reduzir de 55 para 30 minutos a troca do molde do Tab A11 na Injetora 02.', status: 'Planejado', startDate: '2026-10-20', endDate: '2026-11-28', milestones: [{ id: 'm4', title: 'Medição do setup atual', dueDate: '2026-10-22', done: false }, { id: 'm5', title: 'Novo carrinho de troca', dueDate: '2026-11-10', done: false }] },
+    ],
+    projectRequests: [
+      { id: 'PRJ-0001', tenantId: 'tenant-roboflex', opportunityId: 'OPP-26045', title: 'Vedação IP68 para o coletor portuário', deadline: '2026-12-10', status: 'Em análise', requestedBy: 'Camila Nunes', requestedAt: '2026-10-20T10:00:00.000Z' },
     ],
     budgetGroups: [],
     budgetCategories: [
@@ -411,10 +519,16 @@ function baseState(): ErpState {
     salesOrders: [],
     omieQueue: [],
     productionOrders: [],
+    cancelledProductionOrders: [],
+    planningReservations: [],
+    stockProductionRequests: [],
+    productionAreas: [],
     requisitions: [],
     movements: [],
     downtimes: [],
     nonConformities: [],
+    inspections: [],
+    dispatches: [],
     maintenanceOrders: [],
     alerts: [],
     events: [],
@@ -468,7 +582,7 @@ function baseState(): ErpState {
       ...['un · Unidade', 'kg · Quilograma', 'cx · Caixa', 'kit · Kit', 'h · Hora'].map((entry, index) => reg('Unidade', index, entry)),
       ...['BRL · Real', 'USD · Dólar americano'].map((entry, index) => reg('Moeda', index, entry)),
       ...['AV · À vista', '28 · 28 dias', '28/56 · 28/56 dias', '30/60/90 · 30/60/90 dias'].map((entry, index) => reg('Condição de pagamento', index, entry)),
-      ...['Indicação', 'Site', 'Prospecção', 'Cliente existente', 'Outro', 'Feira', 'Integrador', 'Mercado Livre'].map((entry, index) => reg('Origem de oportunidade', index, entry)),
+      ...['Site', 'Feira', 'Indicação', 'Prospecção'].map((entry, index) => reg('Origem de oportunidade', index, entry)),
       ...['Preço', 'Prazo', 'Solução', 'Concorrente', 'Cancelamento', 'Outro'].map((entry, index) => reg('Motivo de perda', index, entry)),
       ...['Preço', 'Prazo', 'Solução', 'Concorrente', 'Outro'].map((entry, index) => reg('Motivo de recusa', index, entry)),
       ...['Laundry', 'LifeGuard', 'Asset Control', 'Guard Enterprise'].map((entry, index) => reg('Solução Zontec', index, entry)),
@@ -641,8 +755,16 @@ export function createSeedState(): ErpState {
     profileId: `profile-${profileCode(user.role)}`,
   }))
   prepareCatalog(s)
+  prepareInspectionParameters(s)
   preparePartners(s)
   const at = (dayOffset: number, hour: number, minute = 0) => setClock(new Date(2026, 9, 15 + dayOffset, hour, minute))
+  /** Inspeção com o checklist do produto. Extraordinária e reprovada marcam ressalva no último item. */
+  const inspect = (opId: string, stage: InspectionInput['stage'], decision: InspectionInput['decision'], inspector: string, extra: Partial<InspectionInput> = {}) => {
+    const op = s.productionOrders.find(entry => entry.id === opId)!
+    const items = inspectionChecklist(s, op.itemId).items
+    const checks = items.map((item, index) => ({ item, ok: decision === 'OK' || index !== items.length - 1 }))
+    return registerInspection(s, { opId, stage, decision, checks, evidence: `inspecao-${opId.toLowerCase()}-${stage.toLowerCase()}.jpg`, ...extra }, inspector)
+  }
   const runOperations = (opId: string, operator: string) => {
     const op = s.productionOrders.find(entry => entry.id === opId)!
     for (const operation of op.operations) {
@@ -679,30 +801,34 @@ export function createSeedState(): ErpState {
 
     // Histórico: pedido completo, do planejamento ao faturamento
     at(-9, 8); planOrder(s, 'PV-2026-1033', 'Paulo Mendes')
-    at(-8, 7, 30); pickOp(s, opsFor('PV-2026-1033')[0].id, 'Carlos Lima')
-    at(-7, 8); runOperations(opsFor('PV-2026-1033')[0].id, 'Ana Costa')
-    at(-6, 10); approveInspection(s, opsFor('PV-2026-1033')[0].id, 'Fernanda Rocha')
-    at(-6, 14); confirmShipment(s, 'PV-2026-1033', 3, 'Rodonaves', 'Rafael Souza')
-    at(-6, 15); const invoiceLog = shipOrder(s, 'PV-2026-1033', 'Rafael Souza')
-    at(-6, 15, 20); invoiceOrder(s, 'PV-2026-1033', invoiceLog.id)
+    at(-8, 7, 30); const op1033 = opsFor('PV-2026-1033')[0].id; pickOp(s, op1033, 'Carlos Lima')
+    at(-8, 9); inspect(op1033, 'Inicial', 'OK', 'Fernanda Rocha')
+    at(-7, 8); runOperations(op1033, 'Ana Costa')
+    at(-6, 10); inspect(op1033, 'Final', 'OK', 'Fernanda Rocha')
+    at(-6, 14); const dispatch1033 = packShipment(s, 'PV-2026-1033', { carrier: 'Rodonaves' }, 'Rafael Souza')
+    at(-6, 15); const invoiceLog = collectDispatch(s, dispatch1033.id, 'Rafael Souza')
+    at(-6, 15, 20); invoiceDispatch(s, dispatch1033.id, invoiceLog.id)
 
-    // Pedido com retrabalho que agora aguarda conferência na expedição
+    // Pedido com retrabalho, liberado como extraordinário, que agora aguarda embalagem na expedição
     at(-7, 9); planOrder(s, 'PV-2026-1036', 'Paulo Mendes')
     at(-5, 7, 40); const op1036 = opsFor('PV-2026-1036')[0].id; pickOp(s, op1036, 'Carlos Lima')
+    at(-5, 9); inspect(op1036, 'Inicial', 'OK', 'Fernanda Rocha')
     at(-4, 8); runOperations(op1036, 'Ana Costa')
-    at(-3, 9); rejectInspection(s, op1036, 2, 'Risco na tampa traseira', 'Fernanda Rocha')
+    at(-3, 9); inspect(op1036, 'Final', 'Reprovada', 'Fernanda Rocha', { rejectQuantity: 2, defect: 'Risco na tampa traseira' })
     at(-3, 13); runOperations(op1036, 'Ana Costa')
-    at(-2, 9); approveInspection(s, op1036, 'Fernanda Rocha')
+    at(-2, 9); inspect(op1036, 'Final', 'Extraordinária', 'Fernanda Rocha', { reason: 'Risco leve na quina, dentro da amostra-limite; liberado pela Engenharia' })
     updateNonConformity(s, s.nonConformities[0].id, 'Em análise', 'Revisar proteção das tampas no supermercado da injeção', 'Fernanda Rocha')
 
-    // Pedido em inspeção final
+    // Pedido em inspeção final, com a inicial feita
     at(-6, 9); planOrder(s, 'PV-2026-1039', 'Paulo Mendes')
     at(-2, 7, 30); const op1039 = opsFor('PV-2026-1039')[0].id; pickOp(s, op1039, 'Carlos Lima')
+    at(-2, 8); inspect(op1039, 'Inicial', 'OK', 'Fernanda Rocha')
     at(-1, 8); runOperations(op1039, 'Ana Costa')
 
-    // Pedido em montagem: embalagem em andamento
+    // Pedido em montagem: embalagem em andamento, inspeção inicial com ressalva
     at(-5, 10); planOrder(s, 'PV-2026-1041', 'Paulo Mendes')
     at(-1, 7, 30); const op1041 = opsFor('PV-2026-1041')[0]; pickOp(s, op1041.id, 'Carlos Lima')
+    at(-1, 9); inspect(op1041.id, 'Inicial', 'Extraordinária', 'Fernanda Rocha', { reason: 'Etiqueta de lote fora do padrão no primeiro lote; segue com a reimpressão' })
     at(0, 7, 10)
     startOperation(s, op1041.id, op1041.operations[0].id, 'Ana Costa')
     reportProduction(s, op1041.id, op1041.operations[0].id, 30, 0, '', 'Ana Costa')
@@ -767,7 +893,133 @@ export function createSeedState(): ErpState {
   }
   prepareOperations(s)
   seedCrmRoutine(s)
+  prepareProductModel(s)
+  seedPlanning(s)
+  seedShipping(s)
   return s
+}
+
+/**
+ * Expedição desta semana: um embarque completo da Zontec coletado e faturado, um pedido com dois produtos embarcado
+ * em parcial (o restante segue em Para embalagem) e uma carga embalada aguardando coleta. As três propostas
+ * avançaram sozinhas para Em produção quando o planejamento cobriu todas as linhas.
+ */
+function seedShipping(s: ErpState) {
+  const actor = 'Paulo Mendes'
+  const shipper = 'Rafael Souza'
+  const tenantId = 'tenant-roboflex'
+  const base = today()
+  const stockUp = (itemId: string, quantity: number, reference: string) => {
+    const item = s.items.find(entry => entry.id === itemId)!
+    const lots = receiveStock(s, item, quantity, reference)
+    s.movements.unshift({ id: nextId(s, 'MV'), itemId, type: reference.startsWith('NF') ? 'Entrada' : 'Produção', quantity, reference, at: now(), lots })
+  }
+  const propose = (partnerId: string, companyId: string, lines: { itemId: string; quantity: number }[], delivery: string, carrier: string) => {
+    const proposal = createDirectProposal(s, {
+      partnerId, ownerId: 'u12', tenantId, companyId, lines, paymentTerms: '28 dias', deliveryDate: delivery, fiscalScenario: '1 - Venda direta',
+    }, 'Camila Nunes')
+    moveSalesStage(s, proposal.id, 'Em planejamento', '', 'Camila Nunes')
+    const order = s.salesOrders.find(entry => entry.id === proposal.salesOrderId)!
+    order.transport = { ...order.transport, carrier }
+    return order
+  }
+  const lineOf = (order: SalesOrder, index: number) => `${order.id}#${index}`
+  const day = (offset: number, hour: number) => setClock(new Date(`${addDays(base, offset)}T${String(hour).padStart(2, '0')}:00:00`))
+
+  try {
+    day(-30, 10)
+    const zontec = propose('c4', 'EMP-2', [{ itemId: 'mr-carregador', quantity: 10 }], addBusinessDays(base, 1), 'Braspress')
+    const partial = propose('c5', 'EMP-1', [{ itemId: 'pa-a11-ext', quantity: 10 }, { itemId: 'pa-lite-ipad', quantity: 6 }], addBusinessDays(base, 4), 'Rodonaves')
+    const waiting = propose('c6', 'EMP-1', [{ itemId: 'pa-a11-imp', quantity: 8 }], addBusinessDays(base, 2), 'Translog Brasil')
+
+    day(-4, 9)
+    stockUp('pa-a11-ext', 10, 'Produção anterior')
+    stockUp('pa-a11-imp', 8, 'Produção anterior')
+    for (const [itemId, quantity] of [['cp-suporte', 20], ['se-base-lite', 20], ['em-lite', 20], ['cp-paraf', 40]] as const) stockUp(itemId, quantity, 'NF-e 55288')
+    reservePlanningStock(s, lineOf(zontec, 0), 10, actor)
+    reservePlanningStock(s, lineOf(partial, 0), 10, actor)
+    generatePlannedOrder(s, { lineIds: [lineOf(partial, 1)], startDate: addBusinessDays(base, 1), endDate: addBusinessDays(base, 3) }, actor)
+    reservePlanningStock(s, lineOf(waiting, 0), 8, actor)
+
+    day(-3, 14)
+    const zontecDispatch = packShipment(s, zontec.id, {}, shipper)
+    day(-3, 15)
+    const partialDispatch = packShipment(s, partial.id, {}, shipper)
+
+    day(0, 9)
+    const zontecLog = collectDispatch(s, zontecDispatch.id, shipper)
+    if (zontecLog.status === 'pendente') invoiceDispatch(s, zontecDispatch.id, zontecLog.id)
+    day(0, 10)
+    const partialLog = collectDispatch(s, partialDispatch.id, shipper)
+    if (partialLog.status === 'pendente') invoiceDispatch(s, partialDispatch.id, partialLog.id)
+    day(0, 11)
+    packShipment(s, waiting.id, {}, shipper)
+  } finally {
+    setClock(null)
+  }
+}
+
+/**
+ * Planejamento da produção com datas a partir de hoje: propostas de duas empresas em "Em planejamento",
+ * uma OP juntando duas propostas, uma OP cancelada, uma reserva, um impedimento e áreas acima da capacidade.
+ */
+function seedPlanning(s: ErpState) {
+  const actor = 'Paulo Mendes'
+  const tenantId = 'tenant-roboflex'
+  const base = today()
+  const weekday = new Date(`${base}T12:00:00`).getDay()
+  const first = weekday === 0 ? addDays(base, 1) : weekday === 6 ? addDays(base, 2) : base
+  const workday = (offset: number) => offset === 0 ? first : addBusinessDays(first, offset)
+  const areas: [string, string[]][] = [
+    ['psub-grafica', []],
+    ['psub-mecanica', ['p-u7', 'p-u6']],
+    ['psub-eletro', ['p-u5', 'p-u17']],
+    ['psub-acabamento', ['p-u8']],
+    ['psub-pintura', []],
+  ]
+  for (const [subsectorId, personIds] of areas) createProductionArea(s, { tenantId, subsectorId, personIds }, 'Bruno Alves')
+
+  // Reposição que cobre a Mesa Lite do planejamento
+  for (const [itemId, quantity] of [['cp-suporte', 600], ['se-base-lite', 560], ['em-lite', 560], ['cp-paraf', 800]] as const) {
+    const item = s.items.find(entry => entry.id === itemId)!
+    const lots = receiveStock(s, item, quantity, 'NF-e 55210')
+    s.movements.unshift({ id: nextId(s, 'MV'), itemId, type: 'Entrada', quantity, reference: 'NF-e 55210', at: now(), lots })
+  }
+
+  // O contador parte do maior número já usado, para a oportunidade nova não repetir uma do seed.
+  s.counters.OPP = Math.max(s.counters.OPP ?? 0, ...s.opportunities.map(entry => Number(entry.id.replace(/^OPP-/, '')) || 0))
+  s.counters.PV = Math.max(s.counters.PV ?? 0, ...[...s.salesOrders, ...s.omieQueue].map(entry => Number(/^PV-2026-(\d+)$/.exec(entry.id)?.[1]) || 0))
+  const propose = (partnerId: string, companyId: string, lines: { itemId: string; quantity: number }[], delivery: number) => {
+    const proposal = createDirectProposal(s, {
+      partnerId, ownerId: 'u12', tenantId, companyId, lines, paymentTerms: '28 dias', deliveryDate: workday(delivery), fiscalScenario: '1 - Venda direta',
+    }, 'Camila Nunes')
+    moveSalesStage(s, proposal.id, 'Em planejamento', '', 'Camila Nunes')
+    return s.proposals.find(entry => entry.id === proposal.id)!
+  }
+  // Vendas fechadas há seis semanas: o mês da conquista fica fora do mês corrente do CRM.
+  setClock(new Date(`${addDays(base, -45)}T10:00:00`))
+  let lite1: Proposal, lite2: Proposal
+  try {
+    lite1 = propose('c1', 'EMP-1', [{ itemId: 'pa-lite-ipad', quantity: 12 }], 8)
+    lite2 = propose('c3', 'EMP-1', [{ itemId: 'pa-lite-ipad', quantity: 18 }], 10)
+    propose('c4', 'EMP-2', [{ itemId: 'pa-a11-imp', quantity: 20 }], 7)
+    propose('c7', 'EMP-1', [{ itemId: 'cst040435', quantity: 12 }, { itemId: 'bse040021', quantity: 12 }], 12)
+  } finally {
+    setClock(null)
+  }
+  const lineOf = (proposal: { salesOrderId?: string }) => `${proposal.salesOrderId}#0`
+
+  generatePlannedOrder(s, { lineIds: [lineOf(lite1), lineOf(lite2)], startDate: workday(0), endDate: workday(4) }, actor)
+  const marketplace = planningLines(s).find(line => line.document === 'PV-ML-2203')
+  if (marketplace) {
+    const cancelled = generatePlannedOrder(s, { lineIds: [marketplace.id], startDate: workday(1), endDate: workday(3) }, actor)
+    cancelPlannedOrder(s, cancelled.id, actor)
+  }
+  const impact = planningLines(s).find(line => line.document === 'PV-2026-1054')
+  if (impact) reservePlanningStock(s, impact.id, Math.min(impact.quantity, impact.available), actor)
+  const stock = createStockProduction(s, { tenantId, itemId: 'pa-lite-ipad', quantity: 500, reason: 'Estoque' }, actor)
+  generatePlannedOrder(s, { lineIds: [stock.id], startDate: workday(2), endDate: workday(2) }, actor)
+  createStockProduction(s, { tenantId, itemId: 'cst040435', quantity: 30, reason: 'Lote piloto' }, actor)
 }
 
 /** Recebimento, garantia, locação, treinamento, patrimônio e o item provisório do P&D. */
@@ -839,7 +1091,9 @@ function prepareOperations(s: ErpState) {
 
   const provisional = s.items.find(entry => entry.id === 'mh-pd-001')?.catalog
   if (provisional) {
-    provisional.lifecycle = 'Em criação'
+    provisional.lifecycle = 'Em criação ou revisão'
+    provisional.publishedVersion = 0
+    provisional.history = []
     provisional.audit.unshift({ at: '2026-10-21T14:00:00.000Z', actor: 'Eduardo Freitas', version: 1, text: 'Código provisório do P&D (PRJ-26-021). Não entra em proposta, pedido nem compra até a Engenharia liberar a estrutura.' })
   }
 }
@@ -881,7 +1135,31 @@ function prepareCatalog(s: ErpState) {
     }
   }
   const extMec = s.items.find(item => item.id === 'pa-a11-ext')!.routing!.find(entry => entry.id === 'mec')!
-  Object.assign(extMec, { toolId: 'fe-g11', firstPiece: true, serviceId: 'sv-mont', serviceInstructionVersion: 1 })
+  Object.assign(extMec, { toolId: 'fe-g11', firstPiece: true })
+  for (const [itemId, map] of Object.entries(ROUTING_SERVICES)) {
+    for (const entry of s.items.find(item => item.id === itemId)!.routing ?? []) {
+      const service = s.services.find(candidate => candidate.id === map[entry.id])
+      if (!service) continue
+      if (!service.instructions.length) {
+        service.instructions.push({
+          version: 1, text: entry.instructions.map((text, index) => `${index + 1}. ${text}`).join('\n'), author: 'Carga inicial', createdAt: CREATED, origin: 'Carga inicial',
+          steps: entry.instructions.map((text, index) => ({ id: `${service.id}-p${index + 1}`, text, images: [] })),
+        })
+      }
+      entry.serviceId = service.id
+      entry.name = serviceLabel(service)
+      entry.instructions = instructionLines(service)
+      entry.serviceInstructionVersion = currentInstruction(service)?.version
+    }
+  }
+  for (const service of s.services) {
+    service.history ??= [{ id: `hist-${service.id}-1`, at: CREATED, actor: 'Carga inicial', text: 'Serviço criado' }]
+  }
+  const mont = s.services.find(service => service.id === 'sv-mont')!
+  mont.history!.push(
+    { id: 'hist-sv-mont-2', at: '2026-08-10T14:00:00.000Z', actor: 'Eduardo Freitas', text: 'Tempo padrão alterado de 420 s para 360 s' },
+    { id: 'hist-sv-mont-3', at: '2026-08-10T14:05:00.000Z', actor: 'Eduardo Freitas', text: 'Produto vinculado: Case Extreme (RF-H-A11-EXT)' },
+  )
 
   const ext = s.items.find(item => item.id === 'pa-a11-ext')!
   const lines = (id: string) => (s.items.find(item => item.id === id)!.bom ?? []).map(line => ({ ...line }))
@@ -889,7 +1167,7 @@ function prepareCatalog(s: ErpState) {
   s.productRevisions.push({
     id: 'rev-a11-b', itemId: ext.id, code: 'B', status: 'Substituída', createdAt: '2026-02-20T10:00:00.000Z', createdBy: 'Eduardo Freitas',
     releasedAt: '2026-03-02T10:00:00.000Z', releasedBy: 'Eduardo Freitas', validFrom: '2026-03-02', validTo: '2026-08-09',
-    checklist: [{ label: 'Estrutura conferida', done: true }, { label: 'Roteiro conferido', done: true }], notes: 'Primeira versão com placa pogo pin.', lines: extOld,
+    notes: 'Primeira versão com placa pogo pin.', lines: extOld,
   })
   for (const revision of s.productRevisions) {
     revision.createdBy ??= 'Eduardo Freitas'
@@ -908,7 +1186,8 @@ function prepareCatalog(s: ErpState) {
       current = {
         id: `rev-${item.id}-${(item.revision ?? 'A').toLowerCase()}`, itemId: item.id, code: item.revision ?? 'A', status: 'Liberada',
         createdAt: '2026-08-01T12:00:00.000Z', createdBy: 'Carga inicial', releasedAt: '2026-08-01T12:00:00.000Z', releasedBy: 'Carga inicial',
-        validFrom: '2026-08-01', checklist: [{ label: 'Estrutura conferida', done: true }], notes: 'Versão da carga inicial', lines: lines(item.id),
+        validFrom: '2026-08-01', notes: 'Versão da carga inicial', lines: lines(item.id),
+        kitServices: item.kitServices?.map(line => ({ ...line })),
       }
       s.productRevisions.push(current)
     }
@@ -922,7 +1201,13 @@ function prepareCatalog(s: ErpState) {
   if (draftD?.routing) {
     draftD.changeId = 'ECO-0001'
     const sealing = draftD.routing.findIndex(entry => entry.id === 'tst')
-    draftD.routing.splice(sealing, 0, step('vpt', 'Vedação portuária', 'mont1', 3, ['Aplicar junta de EPDM no perímetro', 'Conferir assentamento com calibre de folga'], { crew: 1, setupMinutes: 10 }))
+    draftD.routing.splice(sealing, 0, step('vpt', 'Vedação portuária', 'mont1', 3, ['Aplicar junta de EPDM no perímetro', 'Conferir assentamento com calibre de folga'], { crew: 1, setupMinutes: 10, serviceId: 'sv-vpt' }))
+    const sealingService = s.services.find(service => service.id === 'sv-vpt')!
+    sealingService.instructions.push({
+      version: 1, text: '1. Aplicar junta de EPDM no perímetro\n2. Conferir assentamento com calibre de folga', author: 'Eduardo Freitas', createdAt: '2026-10-13T10:00:00.000Z', origin: 'Instrução técnica',
+      steps: [{ id: 'sv-vpt-p1', text: 'Aplicar junta de EPDM no perímetro', images: [] }, { id: 'sv-vpt-p2', text: 'Conferir assentamento com calibre de folga', images: [] }],
+    })
+    draftD.routing.find(entry => entry.id === 'vpt')!.serviceInstructionVersion = 1
   }
   const revCLinked = s.productRevisions.find(entry => entry.id === 'rev-a11-c')
   if (revCLinked) revCLinked.changeId = 'ECO-0003'
@@ -937,15 +1222,6 @@ function prepareCatalog(s: ErpState) {
       continue
     }
     item.lots = [{ code: 'L-SALDO', quantity: item.stock, receivedAt: '2026-08-01T12:00:00.000Z' }]
-  }
-  const film = s.items.find(item => item.id === 'cp-pelic')?.catalog
-  if (film) {
-    film.lifecycle = 'Alteração pendente'
-    film.keyChanges.unshift({
-      id: 'EXC-0001', field: 'ncm', from: film.ncm, to: '39095019', reason: 'Película passou a ser de TPU, não de vidro temperado. O NCM de vidro não se aplica mais',
-      originModule: 'OP', originId: 'OP-441',
-      requestedBy: 'Eduardo Freitas', requestedAt: '2026-10-16T14:20:00.000Z', status: 'Pendente',
-    })
   }
   const tpu = s.items.find(item => item.id === 'mp-tpu')!
   tpu.lots = [
@@ -981,6 +1257,8 @@ function prepareExtendedLayers(s: ErpState) {
   price('bse040021', 'TP-PADRAO', 89)
   price('kf-frota', 'TP-PADRAO', 2050, '2026-08-01', 'kit')
   price('kt-vitrine', 'TP-PADRAO', 470)
+  price('cp-pelic', 'TP-PADRAO', 24)
+  price('cp-pelic', 'TP-PADRAO', 24)
   const impPrices = catalogOf('pa-a11-imp').prices
   impPrices[1].validTo = '2026-10-31'
 
@@ -1133,36 +1411,154 @@ function prepareEngineering(s: ErpState) {
     {
       id: 'ECO-0001', title: 'Vedação portuária no Case Extreme', reason: 'Porto Leste relatou entrada de maresia pelo perímetro da moldura. Incluir junta de EPDM e reforçar fixação com 10 parafusos.',
       priority: 'Urgente', stage: 'Em análise', itemIds: ['pa-a11-ext'], disposition: 'Usar até acabar', effectiveDate: '2026-11-03',
-      requestedBy: 'Camila Nunes', requestedAt: '2026-10-12T15:00:00.000Z', opportunityId: 'OPP-26045',
+      requestedBy: 'Eduardo Freitas', requestedAt: '2026-10-12T15:00:00.000Z', opportunityId: 'OPP-26045', papId: 'PAP-0001',
       history: [
-        { at: '2026-10-13T10:00:00.000Z', actor: 'Eduardo Freitas', text: 'Versão D de RF-H-A11-EXT vinculada' },
+        { at: '2026-10-13T10:00:00.000Z', actor: 'Eduardo Freitas', text: 'Revisão de RF-H-A11-EXT vinculada (estrutura D em rascunho)' },
         { at: '2026-10-13T09:40:00.000Z', actor: 'Eduardo Freitas', text: 'Solicitada → Em análise' },
-        { at: '2026-10-12T15:00:00.000Z', actor: 'Camila Nunes', text: 'Mudança solicitada' },
+        { at: '2026-10-12T15:00:00.000Z', actor: 'Eduardo Freitas', text: 'Aberta pelo aceite de PAP-0001' },
       ],
     },
     {
       id: 'ECO-0002', title: 'Voltar o molde M-114 para 4 cavidades', reason: 'Cavidades 3 e 4 bloqueadas desde setembro por rebarba. Ferramentaria propõe recuperar os insertos e dobrar a produção do bumper.',
       priority: 'Normal', stage: 'Solicitada', itemIds: ['fe-m114', 'se-bump-a11'], disposition: 'Sem estoque', effectiveDate: '2026-11-20',
-      requestedBy: 'Diego Martins', requestedAt: '2026-10-15T11:00:00.000Z',
-      history: [{ at: '2026-10-15T11:00:00.000Z', actor: 'Diego Martins', text: 'Mudança solicitada' }],
+      requestedBy: 'Eduardo Freitas', requestedAt: '2026-10-15T11:00:00.000Z', papId: 'PAP-0002',
+      history: [{ at: '2026-10-15T11:00:00.000Z', actor: 'Eduardo Freitas', text: 'Aberta pelo aceite de PAP-0002' }],
     },
     {
       id: 'ECO-0003', title: 'Reforço do alojamento do conector', reason: 'Quebra do alojamento em queda de 1,5 m. Reforço com nervura e alça incluída na caixa.',
       priority: 'Normal', stage: 'Implementada', itemIds: ['pa-a11-ext'], disposition: 'Retrabalhar', effectiveDate: '2026-08-10',
-      requestedBy: 'André Silva', requestedAt: '2026-07-20T10:00:00.000Z', approvedBy: 'Eduardo Freitas', approvedAt: '2026-08-05T10:00:00.000Z', implementedAt: '2026-08-10T14:00:00.000Z',
+      requestedBy: 'André Silva', requestedAt: '2026-07-20T10:00:00.000Z', papId: 'PAP-0003', implementedAt: '2026-08-10T14:00:00.000Z',
       history: [
-        { at: '2026-08-10T14:00:00.000Z', actor: 'Eduardo Freitas', text: 'Aprovada → Implementada' },
-        { at: '2026-08-05T10:00:00.000Z', actor: 'Eduardo Freitas', text: 'Em análise → Aprovada' },
+        { at: '2026-08-10T14:00:00.000Z', actor: 'Eduardo Freitas', text: 'Em análise → Implementada: v2 de RF-H-A11-EXT publicada' },
+        { at: '2026-08-05T10:00:00.000Z', actor: 'Eduardo Freitas', text: 'Solicitada → Em análise' },
         { at: '2026-07-20T10:00:00.000Z', actor: 'André Silva', text: 'Mudança solicitada' },
       ],
     },
   ]
   s.counters.ECO = 3
-  s.counters.DM = 107
+  s.counters.DM = 108
+  s.counters.PRJA = 1
   s.counters.OPP = 26046
 
   const at = '2026-10-18T09:00:00.000Z'
   catalogOf('pa-a11-imp').fiscalSync = { status: 'Enviar ao Omie', at, by: 'Patrícia Melo' }
   const board = catalogOf('cp-placa')
   board.fiscalSync = { status: 'Conflito', at, by: 'Omie', remote: { ncm: board.ncm, cest: board.cest, origin: '1', exTipi: '02', cClassTrib: board.cClassTrib } }
+}
+
+/** Empresa de cada produto que não é da Roboflex. Os demais módulos veem todos; a empresa só decide o Omie. */
+const PRODUCT_COMPANY: Record<string, string> = {
+  'mr-carregador': 'EMP-2', 'bse040021': 'EMP-2', 'kt-vitrine': 'EMP-2', 'cp-pelic-11': 'EMP-2', 'im-rack': 'EMP-3',
+}
+
+/** Parâmetros de inspeção publicados antes do histórico: a Qualidade inspeciona com eles desde o primeiro pedido. */
+function prepareInspectionParameters(s: ErpState) {
+  const item = (id: string) => s.items.find(entry => entry.id === id)!
+  const inspection = (id: string, texts: string[]) => texts.map((text, index) => ({ id: `insp-${id}-${index + 1}`, text, images: [] as { id: string; name: string }[] }))
+  const extCatalog = item('pa-a11-ext').catalog!
+  extCatalog.inspectionSteps = inspection('pa-a11-ext', ['Conferir encaixe do tablet sem folga nas quatro bordas', 'Teste de queda de 1,8 m nas quinas, sem trinca', 'Conferir a placa pogo pin com o tablet ligado'])
+  extCatalog.inspectionSteps[1].images.push({ id: 'insp-pa-a11-ext-2-img', name: 'gabarito-queda-1-8m.jpg' })
+  item('pa-a11-imp').catalog!.inspectionSteps = inspection('pa-a11-imp', ['Conferir cor e textura contra a amostra padrão', 'Teste de queda de 1,2 m nas quinas'])
+  item('se-bump-a11').catalog!.inspectionSteps = inspection('se-bump-a11', ['Sem rebarba no ponto de injeção', 'Encaixe no calibre do bumper'])
+}
+
+/**
+ * Modelo do produto em três situações, com versão do cadastro inteiro: empresa em cada produto, cadastro completo nos
+ * ativos, histórico de versões, revisão aberta ligada à mudança, parâmetros de inspeção e os pedidos de revisão (PAP).
+ * Roda por último: a revisão é cópia do cadastro já montado.
+ */
+function prepareProductModel(s: ErpState) {
+  const item = (id: string) => s.items.find(entry => entry.id === id)!
+  for (const entry of s.items) {
+    entry.companyId ??= PRODUCT_COMPANY[entry.id] ?? 'EMP-1'
+    const catalog = entry.catalog!
+    if (entry.type === '04' && catalog.nature === 'Bem') {
+      catalog.weightKg ||= 0.8
+      if (catalog.grossWeightKg < catalog.weightKg) catalog.grossWeightKg = Math.round((catalog.weightKg + 0.18) * 100) / 100
+      if (!catalog.heightCm) Object.assign(catalog, { lengthCm: 30, widthCm: 22, heightCm: 5 })
+    }
+    if (catalog.lifecycle !== 'Ativo') continue
+    for (const def of missingAttributes(s, entry)) catalog.attributes[def.key] = def.options?.[0] ?? (def.kind === 'Número' ? '1' : 'Padrão')
+  }
+  Object.assign(item('pa-s9-min').catalog!, { ncm: '39269090', cest: '28.061.00' })
+  Object.assign(item('cp-pelic-11').catalog!, { budgetCategory: '' })
+
+  const ext = item('pa-a11-ext')
+  const extCatalog = ext.catalog!
+  extCatalog.publishedVersion = 3
+  extCatalog.history = [
+    { id: 'hist-pa-a11-ext-3', at: '2026-09-20T15:00:00.000Z', actor: 'Eduardo Freitas', version: 3, events: [{ label: 'Versão', before: 'v2', after: 'v3' }, { label: 'Parâmetros de inspeção', before: '0 item(ns)', after: '3 item(ns)' }, { label: 'Descrição comercial', before: 'Case Extreme Tab A11', after: extCatalog.commercialName }] },
+    { id: 'hist-pa-a11-ext-2', at: '2026-08-10T14:00:00.000Z', actor: 'Eduardo Freitas', version: 2, events: [{ label: 'Versão', before: 'v1', after: 'v2' }, { label: 'Estrutura', before: '6 item(ns)', after: `${ext.bom?.length ?? 0} item(ns) · versão C` }, { label: 'Peso líquido', before: '0.8', after: String(extCatalog.weightKg) }] },
+    { id: 'hist-pa-a11-ext-1', at: '2026-03-02T10:00:00.000Z', actor: 'Eduardo Freitas', version: 1, events: [{ label: 'Versão', before: '—', after: 'v1' }] },
+  ]
+  item('pa-a11-imp').catalog!.publishedVersion = 2
+  item('pa-a11-imp').catalog!.history.unshift({ id: 'hist-pa-a11-imp-2', at: '2026-10-01T10:00:00.000Z', actor: 'Camila Duarte', version: 2, events: [{ label: 'Versão', before: 'v1', after: 'v2' }, { label: 'Preço de venda', before: 'R$ 418,00', after: 'R$ 436,00' }] })
+
+  // Revisão aberta pela ECO-0001: cópia do cadastro inteiro, com a vedação portuária na descrição e um passo de inspeção novo
+  const { draft: _unused, ...published } = ext
+  void _unused
+  const draft = JSON.parse(JSON.stringify(published)) as Item
+  const draftCatalog = draft.catalog!
+  draftCatalog.lifecycle = 'Em criação ou revisão'
+  draftCatalog.revisionOrigin = { kind: 'ECO', id: 'ECO-0001' }
+  draftCatalog.commercialName = `${extCatalog.commercialName} com vedação portuária`
+  draftCatalog.inspectionSteps.push({ id: 'insp-pa-a11-ext-4', text: 'Conferir assentamento da junta de EPDM com calibre de folga', images: [] })
+  draftCatalog.audit.unshift({ at: '2026-10-13T10:00:00.000Z', actor: 'Eduardo Freitas', version: draftCatalog.version, text: 'Revisão aberta a partir da v3 (ECO-0001)' })
+  ext.draft = draft
+
+  // Pedidos de revisão (PAP): um em cada situação, um do CRM e um de OP e de projeto
+  const day = (offset: number) => addDays(today(), offset)
+  const bumperOp = s.productionOrders.find(op => op.itemId === 'se-bump-a11')?.id ?? 'OP-0001'
+  s.revisionRequests = [
+    {
+      id: 'PAP-0005', tenantId: 'tenant-roboflex', title: 'Case personalizada para o MH-IND-10', origin: 'Oportunidade comercial', originCode: 'OPP-26048', opportunityId: 'OPP-26048',
+      requestedBy: 'Camila Nunes', createdAt: '2026-10-22T10:00:00.000Z', deadline: day(20), scope: '', status: 'Em avaliação', tasks: [],
+      history: [{ at: '2026-10-22T10:00:00.000Z', actor: 'Camila Nunes', text: 'Pedido criado (Oportunidade comercial)' }],
+    },
+    {
+      id: 'PAP-0001', tenantId: 'tenant-roboflex', title: 'Vedação portuária no Case Extreme', origin: 'Oportunidade comercial', originCode: 'OPP-26045', opportunityId: 'OPP-26045',
+      requestedBy: 'Camila Nunes', createdAt: '2026-10-12T14:00:00.000Z', deadline: day(10), status: 'Em andamento', changeId: 'ECO-0001', decidedBy: 'Eduardo Freitas', decidedAt: '2026-10-12T15:00:00.000Z',
+      scope: 'Porto Leste relatou entrada de maresia pelo perímetro da moldura. Incluir junta de EPDM, reforçar a fixação com 10 parafusos e acrescentar o passo de inspeção da vedação.',
+      tasks: [
+        { id: 'pt-1', description: 'Validar a junta de EPDM com o fornecedor', responsibleId: 'u13', responsibleName: 'Eduardo Freitas', start: day(-12), end: day(-3), status: 'Em andamento' },
+        { id: 'pt-2', description: 'Definir o passo de inspeção da vedação', responsibleId: 'u9', responsibleName: 'Fernanda Rocha', start: day(-10), end: day(-5), status: 'Concluído' },
+        { id: 'pt-3', description: 'Ajustar o roteiro com a operação de vedação', responsibleId: 'u2', responsibleName: 'Paulo Mendes', start: day(-2), end: day(6), status: 'Em andamento' },
+      ],
+      history: [
+        { at: '2026-10-12T15:00:00.000Z', actor: 'Eduardo Freitas', text: 'Aceito: mudança ECO-0001 aberta' },
+        { at: '2026-10-12T14:00:00.000Z', actor: 'Camila Nunes', text: 'Pedido criado (Oportunidade comercial)' },
+      ],
+    },
+    {
+      id: 'PAP-0002', tenantId: 'tenant-roboflex', title: 'Voltar o molde M-114 para 4 cavidades', origin: 'Ordem de produção', originCode: bumperOp,
+      requestedBy: 'Diego Martins', createdAt: '2026-10-15T10:00:00.000Z', deadline: day(25), status: 'Em andamento', changeId: 'ECO-0002', decidedBy: 'Eduardo Freitas', decidedAt: '2026-10-15T11:00:00.000Z',
+      scope: 'Cavidades 3 e 4 bloqueadas por rebarba desde setembro. Recuperar os insertos e voltar a produzir o bumper em 4 cavidades.',
+      tasks: [{ id: 'pt-4', description: 'Orçar a recuperação dos insertos com a ferramentaria', responsibleId: 'u11', responsibleName: 'Diego Martins', start: day(-5), end: day(9), status: 'Em andamento' }],
+      history: [
+        { at: '2026-10-15T11:00:00.000Z', actor: 'Eduardo Freitas', text: 'Aceito: mudança ECO-0002 aberta' },
+        { at: '2026-10-15T10:00:00.000Z', actor: 'Diego Martins', text: 'Pedido criado (Ordem de produção)' },
+      ],
+    },
+    {
+      id: 'PAP-0003', tenantId: 'tenant-roboflex', title: 'Reforço do alojamento do conector', origin: 'Projeto de gestão', originCode: 'PRJ-26-014',
+      requestedBy: 'André Silva', createdAt: '2026-07-18T10:00:00.000Z', deadline: '2026-08-15', status: 'Concluído', changeId: 'ECO-0003', decidedBy: 'Eduardo Freitas', decidedAt: '2026-07-20T10:00:00.000Z',
+      concludedBy: 'Eduardo Freitas', concludedAt: '2026-08-12T10:00:00.000Z', scope: 'Quebra do alojamento em queda de 1,5 m. Reforço com nervura e alça incluída na caixa.',
+      tasks: [{ id: 'pt-5', description: 'Ensaio de queda com a nervura nova', responsibleId: 'u9', responsibleName: 'Fernanda Rocha', start: '2026-07-25', end: '2026-08-05', status: 'Concluído' }],
+      history: [
+        { at: '2026-08-12T10:00:00.000Z', actor: 'Eduardo Freitas', text: 'Registro concluído' },
+        { at: '2026-07-20T10:00:00.000Z', actor: 'Eduardo Freitas', text: 'Aceito: mudança ECO-0003 aberta' },
+        { at: '2026-07-18T10:00:00.000Z', actor: 'André Silva', text: 'Pedido criado (Projeto de gestão)' },
+      ],
+    },
+    {
+      id: 'PAP-0004', tenantId: 'tenant-roboflex', title: 'Trocar o parafuso da tampa por encaixe', origin: 'Criação direta da área', originCode: 'Direto do sistema',
+      requestedBy: 'Paulo Mendes', createdAt: '2026-09-28T10:00:00.000Z', deadline: '2026-10-30', status: 'Recusado', decidedBy: 'Eduardo Freitas', decidedAt: '2026-09-30T10:00:00.000Z',
+      scope: 'Reduzir o tempo de montagem trocando os parafusos da tampa por encaixe.', refusal: 'O encaixe não passa no ensaio de queda de 1,8 m exigido pelo Case Extreme. Mantemos os parafusos.', tasks: [],
+      history: [
+        { at: '2026-09-30T10:00:00.000Z', actor: 'Eduardo Freitas', text: 'Recusado: O encaixe não passa no ensaio de queda de 1,8 m exigido pelo Case Extreme. Mantemos os parafusos.' },
+        { at: '2026-09-28T10:00:00.000Z', actor: 'Paulo Mendes', text: 'Pedido criado (Criação direta da área)' },
+      ],
+    },
+  ]
+  s.counters.PT = 5
 }

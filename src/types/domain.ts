@@ -4,10 +4,10 @@ export type SyncStatus = 'sincronizado' | 'pendente' | 'erro' | 'ignorado'
 /** Tipo do item no padrão da escrituração: 00 revenda, 01 matéria-prima, 02 embalagem, 03 em processo, 04 acabado, 06 intermediário, 07 uso e consumo, 08 imobilizado. */
 export type ItemType = '00' | '01' | '02' | '03' | '04' | '06' | '07' | '08'
 
-export type ItemLifecycle = 'Em criação' | 'Em homologação' | 'Ativo' | 'Alteração pendente' | 'Inativação pendente' | 'Bloqueado' | 'Obsoleto' | 'Inativo'
+/** Situação do produto: só três. A revisão de um produto publicado é um rascunho do cadastro inteiro. */
+export type ItemLifecycle = 'Em criação ou revisão' | 'Ativo' | 'Inativo'
 export type ItemNature = 'Bem' | 'Serviço' | 'Kit virtual' | 'Imobilizado'
 export type UnitContext = 'Compra' | 'Produção' | 'Estoque' | 'Venda'
-export type ApprovalRole = 'fiscal' | 'pcp' | 'comercial' | 'tecnica'
 export type CatalogLayer = 'nucleo' | 'estoque' | 'unidades' | 'manufatura' | 'ferramental' | 'comercial' | 'fiscal' | 'midia' | 'projetos' | 'ciclo'
 
 export type BarcodeKind = 'EAN-13' | 'EAN-8' | 'DUN-14' | 'UPC-A'
@@ -131,21 +131,20 @@ export interface CatalogAudit {
   reason?: string
 }
 
-export interface KeyChangeRequest {
+/** Linha do histórico do produto: cada publicação e cada inativação, com o campo antes e depois. */
+export interface ProductHistoryEntry {
   id: string
-  field: 'unit' | 'ncm' | 'name' | 'class'
-  from: string
-  to: string
-  reason: string
-  /** Documento de outra área. Sem origem a solicitação não entra. */
-  originModule: string
-  originId: string
-  requestedBy: string
-  requestedAt: string
-  status: 'Pendente' | 'Aprovada' | 'Recusada'
-  decidedBy?: string
-  decidedAt?: string
-  note?: string
+  at: string
+  actor: string
+  /** Versão publicada por esta entrada. A inativação não cria versão. */
+  version?: number
+  events: { label: string; before: string; after: string }[]
+}
+
+/** De onde veio a revisão aberta: pedido de revisão (PAP) ou mudança de engenharia. */
+export interface RevisionOrigin {
+  kind: 'PAP' | 'ECO'
+  id: string
 }
 
 /** Leitura do submódulo de homologação. Só matéria-prima, por fornecedor, e não se edita aqui. */
@@ -175,12 +174,15 @@ export interface StockLot {
 export interface ItemClass {
   id: string
   name: string
+  /** O que a classe reúne. Aparece no cartão da Estruturação › Campos. */
+  description?: string
   parentId?: string
   /** Atributos definidos neste nó; os filhos herdam e podem acrescentar. */
   attributes?: AttributeDef[]
 }
 
-export type AttributeKind = 'Texto' | 'Número' | 'Lista'
+/** Lista é a "Seleção" da Estruturação. Booleano grava Sim ou Não. */
+export type AttributeKind = 'Texto' | 'Número' | 'Lista' | 'Booleano'
 
 export interface AttributeDef {
   key: string
@@ -188,7 +190,7 @@ export interface AttributeDef {
   kind: AttributeKind
   options?: string[]
   unit?: string
-  /** Sem valor, o item não sai de Em criação para a homologação. */
+  /** Sem valor, o produto não é publicado. */
   required: boolean
   /** Pode virar eixo da grade de variantes. */
   variantAxis?: boolean
@@ -273,10 +275,24 @@ export interface ItemCatalog {
   expiry: boolean
   serial: boolean
   allowNegative: boolean
+  /** Peso líquido. */
   weightKg: number
+  grossWeightKg: number
+  /** Profundidade. */
   lengthCm: number
   widthCm: number
   heightCm: number
+  /** Categoria de orçamento (suprimentos). */
+  budgetCategory: string
+  patrimonial: boolean
+  /** Para onde o produto vai ao entrar: almoxarifado, expedição ou produção. */
+  entryLocation: string
+  /** Parâmetros de inspeção: passos com texto e imagens, lidos pela Qualidade. */
+  inspectionSteps: InstructionStep[]
+  /** Versões publicadas do cadastro inteiro. Zero: nunca publicado (em criação). */
+  publishedVersion: number
+  history: ProductHistoryEntry[]
+  revisionOrigin?: RevisionOrigin
   minLot: number
   lotMultiple: number
   productionLeadDays: number
@@ -287,8 +303,6 @@ export interface ItemCatalog {
   attributes: Record<string, string>
   branches: BranchStock[]
   conversions: UnitConversion[]
-  approvals: Partial<Record<ApprovalRole, string>>
-  keyChanges: KeyChangeRequest[]
   /** Retrato consultivo. Presente só em matéria-prima. */
   homologation?: HomologationPortrait
   audit: CatalogAudit[]
@@ -415,6 +429,12 @@ export interface BomLine {
   loss?: number
 }
 
+/** Serviço do banco de serviços na composição de um kit virtual. Não tem estoque, perda nem OP. */
+export interface KitServiceLine {
+  serviceId: string
+  quantity: number
+}
+
 export interface RouteStep {
   id: string
   name: string
@@ -465,6 +485,8 @@ export interface Item {
   variant?: string
   revision?: string
   bom?: BomLine[]
+  /** Serviços da composição vigente do kit virtual. Só o kit virtual tem. */
+  kitServices?: KitServiceLine[]
   routing?: RouteStep[]
   /** Peça fabricada na injetora. O planejamento em falta abre OP de injeção. */
   moldId?: string
@@ -472,6 +494,13 @@ export interface Item {
   cavities?: number
   catalog?: ItemCatalog
   lots?: StockLot[]
+  /** Empresa do produto: decide para qual Omie ele vai. Os outros módulos enxergam todos os produtos. */
+  companyId?: string
+  /**
+   * Revisão aberta de um produto publicado: cópia do cadastro inteiro em "Em criação ou revisão".
+   * A versão publicada (este item) continua valendo em compra, produção e venda até a próxima publicação.
+   */
+  draft?: Item
 }
 
 export interface Resource {
@@ -523,7 +552,12 @@ export type SalesOrderPriority = 'Normal' | 'Alta' | 'Urgente'
 export type SalesOrderStatus = 'Aguardando análise' | 'Confirmado' | 'Em atendimento' | 'Parcialmente expedido' | 'Expedido' | 'Concluído' | 'Cancelado'
 
 export interface SalesOrderLine {
-  itemId: string
+  /** Produto da linha. Ausente na linha de serviço. */
+  itemId?: string
+  /** Serviço do banco de serviços. Hoje só chega pela explosão de um kit virtual. */
+  serviceId?: string
+  /** Linha de serviço: não gera OP, reserva nem embarque; no Omie vai como serviço (NFS-e). */
+  isService?: boolean
   quantity: number
   unitPrice: number
   /** kitId marca a linha que veio da explosão de um kit virtual. */
@@ -560,6 +594,8 @@ export interface SalesOrder {
   origin?: 'Thalamus' | 'Omie'
   proposalId?: string
   opportunityId?: string
+  /** Empresa herdada da proposta. O pedido vai ao Omie desta empresa; sem ela, ao da empresa padrão. */
+  companyId?: string
   paymentTerms?: string
   /** Pedido do Thalamus nasce aguardando análise; o do Omie já chega confirmado. */
   confirmedAt?: string
@@ -640,9 +676,101 @@ export interface ProductionOrder {
   materials: OpMaterial[]
   operations: Operation[]
   createdAt: string
+  /** Início da primeira operação. Com a conclusão, alimenta o tempo real dos serviços. */
+  startedAt?: string
+  completedAt?: string
   budgetCategoryId?: string
   budgetPeriod?: string
   estimatedCost?: number
+  /** OP gerada pelo planejador na tela Planejamento. Sem isto, é OP antiga, gerada pelo pedido. */
+  origin?: 'Planejamento'
+  /** Linhas de proposta (ou de produção para estoque) que a OP consolidou. */
+  planLines?: OpPlanLine[]
+  /** Todos os pedidos atendidos. `salesOrderId` fica com o primeiro, vazio na OP só de estoque. */
+  salesOrderIds?: string[]
+  /** Janela da OP no calendário da fábrica. */
+  startDate?: string
+  endDate?: string
+  /** Mudanças de início e fim depois da programação. */
+  history?: OpDateChange[]
+  /** Empresa herdada do pedido ou da proposta. */
+  companyId?: string
+}
+
+export type StockProductionReason = 'Estoque' | 'Lote piloto' | 'Produção assistida'
+
+export interface OpPlanLine {
+  lineId: string
+  /** Proposta, pedido ou "Estoque". */
+  document: string
+  salesOrderId?: string
+  proposalId?: string
+  partnerId?: string
+  quantity: number
+  /** Quantidade que a OP fabrica para a linha: a quantidade menos a reserva. */
+  produce: number
+  patternId?: string
+  reason?: StockProductionReason
+}
+
+export interface OpDateChange {
+  field: 'Início' | 'Fim'
+  from: string
+  to: string
+  actor: string
+  at: string
+}
+
+/** OP cancelada no planejamento. Sai da lista de OPs; o registro fica para o histórico e o número não volta. */
+export interface CancelledProductionOrder {
+  id: string
+  itemId: string
+  quantity: number
+  lineIds: string[]
+  companyId?: string
+  startDate?: string
+  endDate?: string
+  cancelledAt: string
+  cancelledBy: string
+}
+
+/** Reserva do produto acabado em estoque para uma linha em planejamento. Reduz o que a OP precisa fabricar. */
+export interface PlanningReservation {
+  lineId: string
+  itemId: string
+  quantity: number
+  salesOrderId?: string
+  at: string
+  actor: string
+}
+
+/** Produção sem proposta: Nova produção, com motivo, ou componente em processo que faltou numa estrutura. */
+export interface StockProductionRequest {
+  id: string
+  tenantId: string
+  itemId: string
+  quantity: number
+  reason: StockProductionReason
+  /** Linha que pediu o componente, quando nasce do tratamento da estrutura. */
+  sourceLineId?: string
+  /** Datas sugeridas: as do planejamento de quem pediu o componente. */
+  startDate?: string
+  endDate?: string
+  createdAt: string
+  createdBy: string
+}
+
+/**
+ * Área de produção: um subsetor de produção da Estruturação com as pessoas de Pessoas alocadas nele.
+ * O nome é o do subsetor; a capacidade é pessoas com vínculo ativo × horas por dia.
+ */
+export interface ProductionArea {
+  id: string
+  tenantId: string
+  subsectorId: string
+  personIds: string[]
+  createdAt: string
+  createdBy: string
 }
 
 export type RequisitionStatus = 'Solicitada' | 'Em cotação' | 'Aprovada' | 'Pedido emitido' | 'Recebida'
@@ -688,6 +816,78 @@ export interface NonConformity {
   status: 'Aberta' | 'Em análise' | 'Encerrada'
   action?: string
   createdAt: string
+}
+
+export type InspectionStage = 'Inicial' | 'Final'
+/** OK: checklist sem ressalva. Extraordinária: liberada com ressalva e motivo. Reprovada: a final abre não conformidade e retrabalho. */
+export type InspectionDecision = 'OK' | 'Extraordinária' | 'Reprovada'
+
+export interface InspectionCheck {
+  item: string
+  ok: boolean
+}
+
+/** Inspeção inicial ou final da OP de montagem, com o checklist dos parâmetros de inspeção do produto. */
+export interface InspectionRecord {
+  id: string
+  tenantId: string
+  /** Herdada da OP. */
+  companyId?: string
+  opId: string
+  itemId: string
+  stage: InspectionStage
+  decision: InspectionDecision
+  checks: InspectionCheck[]
+  /** Versão do produto de onde saiu o checklist; ausente quando foi o checklist padrão. */
+  productVersion?: number
+  reason?: string
+  /** Quantidade e defeito da reprovação final. */
+  rejectQuantity?: number
+  defect?: string
+  ncId?: string
+  /** Evidência fotográfica: só o nome do arquivo no mockup. */
+  evidence?: string
+  operator: string
+  at: string
+}
+
+export interface DispatchLine {
+  /** Linha do pedido: `${pedido}#${posição}`. */
+  lineId: string
+  itemId: string
+  quantity: number
+  /** OPs que produziram a linha. */
+  opIds: string[]
+  /** Parte veio do estoque reservado no planejamento. */
+  fromStock: boolean
+  lot?: string
+}
+
+/**
+ * Embarque da Expedição: as linhas prontas de um pedido, embaladas juntas e coletadas pela transportadora.
+ * O pedido com linha ainda sem saldo embarca em parcial; o restante continua em Para embalagem.
+ */
+export interface Dispatch {
+  id: string
+  tenantId: string
+  /** Herdada do pedido. Decide o Omie que fatura. */
+  companyId?: string
+  salesOrderId: string
+  proposalId?: string
+  partnerId: string
+  lines: DispatchLine[]
+  partial: boolean
+  carrier: string
+  packedAt: string
+  packedBy: string
+  /** Previsão de coleta: dia útil seguinte à embalagem, ou a entrega prometida se for depois. */
+  collectionForecast: string
+  weightKg?: number
+  collectedAt?: string
+  collectedBy?: string
+  /** Nota fiscal devolvida pelo Omie depois da coleta. */
+  invoice?: string
+  invoiceAt?: string
 }
 
 export interface MaintenanceOrder {
@@ -1101,7 +1301,7 @@ export interface SupplierHomologation {
  * Cadastro mestre de parceiro. No Omie, cliente e fornecedor são o mesmo registro;
  * Cliente e Fornecedor são papéis deste registro, não cadastros separados.
  */
-export type CommercialClass = 'A1' | 'A2' | 'B' | 'C1' | 'C2' | 'A classificar'
+export type CommercialClass = 'A' | 'B' | 'C'
 
 export interface PartnerOwnership {
   ownerId: string
@@ -1126,6 +1326,10 @@ export interface PartnerPattern {
   /** Nome curto escolhido na proposta. Nasce como "Padrão 1", "Padrão 2". */
   name: string
   files: PartnerPatternFile[]
+  /** Dados da empresa que o padrão atende: CNPJ, nome e responsável. */
+  cnpj?: string
+  companyName?: string
+  responsible?: string
 }
 
 export interface BusinessPartner {
@@ -1148,8 +1352,8 @@ export interface BusinessPartner {
   email: string
   /** Telefone do contato principal, espelhado como o e-mail. */
   phone?: string
-  /** Empresa do grupo que atende o cliente (Parceria). O cadastro é um só; o lançamento continua da empresa. */
-  partnershipTenantId?: string
+  /** Empresa do cadastro interno que atende o cliente (Parceria). A oportunidade do cliente nasce nesta empresa. */
+  companyId?: string
   status: EntityStatus
   origin: string
   createdAt: string
@@ -1171,20 +1375,19 @@ export interface ProductRevision {
   id: string
   itemId: string
   code: string
-  status: 'Rascunho' | 'Liberada' | 'Substituída' | 'Rejeitada'
+  /** O rascunho é liberado junto com a publicação do produto. */
+  status: 'Rascunho' | 'Liberada' | 'Substituída'
   createdAt: string
   createdBy?: string
   releasedAt?: string
   releasedBy?: string
-  rejectedAt?: string
-  rejectedBy?: string
-  rejectionReason?: string
   /** Projeto de P&D que originou a versão. */
   projectId?: string
-  checklist: { label: string; done: boolean }[]
   notes: string
   /** Estrutura desta versão; a liberada copia para o item. */
   lines?: BomLine[]
+  /** Serviços desta versão, só no kit virtual. A liberada copia para o item. */
+  kitServices?: KitServiceLine[]
   /** Roteiro desta versão; estrutura e roteiro são liberados juntos. */
   routing?: RouteStep[]
   /** Mudança de engenharia que originou a versão. */
@@ -1193,10 +1396,10 @@ export interface ProductRevision {
   validTo?: string
 }
 
-export type ChangeStage = 'Solicitada' | 'Em análise' | 'Aprovada' | 'Implementada' | 'Recusada'
+export type ChangeStage = 'Solicitada' | 'Em análise' | 'Implementada' | 'Recusada'
 export type ChangeDisposition = 'Usar até acabar' | 'Retrabalhar' | 'Sucatear' | 'Sem estoque'
 
-/** Mudança de engenharia (ECO): pede, analisa impacto, aprova e libera as versões juntas. */
+/** Mudança de engenharia (ECO): analisa impacto, abre as revisões dos produtos e publica todas juntas. */
 export interface EngineeringChange {
   id: string
   title: string
@@ -1208,29 +1411,119 @@ export interface EngineeringChange {
   effectiveDate: string
   requestedBy: string
   requestedAt: string
-  approvedBy?: string
-  approvedAt?: string
   implementedAt?: string
   history: { at: string; actor: string; text: string }[]
-  /** Oportunidade comercial que pediu a mudança (PAP). */
+  /** Oportunidade comercial que pediu a mudança (pelo PAP). */
   opportunityId?: string
+  /** Pedido de revisão (PAP) aceito que abriu esta mudança. */
+  papId?: string
+}
+
+export type PapOrigin = 'Ordem de produção' | 'Oportunidade comercial' | 'Projeto de gestão' | 'Criação direta da área'
+export type PapStatus = 'Em avaliação' | 'Em andamento' | 'Concluído' | 'Recusado'
+
+export interface PapTask {
+  id: string
+  description: string
+  responsibleId?: string
+  responsibleName?: string
+  start?: string
+  end?: string
+  status: 'Em andamento' | 'Concluído'
+}
+
+/** Pedido de revisão (PAP): porta de entrada da Engenharia. Aceito, vira registro de revisão e abre a mudança. */
+export interface RevisionRequest {
+  id: string
+  tenantId: string
+  title: string
+  origin: PapOrigin
+  /** Documento de origem (OP, oportunidade, projeto) ou "Direto do sistema". */
+  originCode: string
+  opportunityId?: string
+  /** Produtos indicados no pedido. No aceite, entram no escopo da mudança junto com os da oportunidade. */
+  itemIds?: string[]
+  requestedBy: string
+  createdAt: string
+  deadline: string
+  scope: string
+  status: PapStatus
+  refusal?: string
+  decidedBy?: string
+  decidedAt?: string
+  concludedBy?: string
+  concludedAt?: string
+  changeId?: string
+  tasks: PapTask[]
+  history: { at: string; actor: string; text: string }[]
 }
 
 export type ServicePlace = 'Roboflex' | 'Cliente' | 'Outro'
 export type ServiceExecutor = 'Própria' | 'Terceirizado'
 
+/** Imagem de um passo da instrução. No mockup o arquivo fica no próprio estado (simulação do armazenamento). */
+export interface InstructionImage {
+  id: string
+  name: string
+  /** Conteúdo simulado. Sem ele, a tela mostra só o nome do arquivo. */
+  dataUrl?: string
+}
+
+export interface InstructionStep {
+  id: string
+  text: string
+  images: InstructionImage[]
+}
+
 /** Instrução técnica versionada. A versão antiga permanece para consulta. */
 export interface ServiceInstruction {
   version: number
+  /** Os passos em texto corrido, um por linha. É o que o tablet e a OP copiam. */
   text: string
+  /** Passos numerados com imagens. A versão antiga, só de texto, não tem. */
+  steps?: InstructionStep[]
   author: string
   createdAt: string
   origin: string
 }
 
+/** Histórico automático do serviço, em texto por campo. */
+export interface ServiceHistoryEntry {
+  id: string
+  at: string
+  actor: string
+  text: string
+}
+
+/** Setor de produção da Engenharia (Manufatura, Produção). Não é o setor de Pessoas nem o posto. */
+export interface ProductionSector {
+  id: string
+  tenantId: string
+  name: string
+}
+
 /**
- * Cadastro mestre de serviço. Usos, local e executor são independentes.
- * Categoria oficial, código, papéis e fórmula de tempo médio ainda não foram definidos.
+ * Subsetor de produção. Pertence a um setor só (ou a nenhum, quando o setor o retira).
+ * Id estável e nome único: é a base das áreas de produção com pessoas da fase de Operações.
+ */
+export interface ProductionSubsector {
+  id: string
+  tenantId: string
+  sectorId?: string
+  name: string
+}
+
+/** Etapa de produção. É global: não depende de subsetor. */
+export interface ProductionStage {
+  id: string
+  tenantId: string
+  name: string
+}
+
+/**
+ * Cadastro mestre de serviço, o banco de serviços da Engenharia › Estruturação.
+ * Usos, local e executor são independentes. Serviço de produção leva Setor › Subsetor › Etapa › Operação;
+ * serviço só de venda, OS ou terceirizado pode ficar sem essa cadeia.
  */
 export interface ServiceCatalogItem {
   id: string
@@ -1247,9 +1540,17 @@ export interface ServiceCatalogItem {
   executor: ServiceExecutor
   sectorId?: string
   teamLabel?: string
+  productionSectorId?: string
+  productionSubsectorId?: string
+  productionStageId?: string
+  /** O que é feito no serviço. No banco de serviços é a coluna Operação. */
+  operation?: string
   instructions: ServiceInstruction[]
-  /** Informado no cadastro. A média dos apontamentos não é calculada enquanto a fórmula não existir. */
-  estimatedMinutes?: number
+  /** Tempo padrão por unidade, em segundos. Onde o sistema usa minutos (roteiro, custo, OP), deriva daqui. */
+  standardSeconds?: number
+  history?: ServiceHistoryEntry[]
+  /** Excluído do banco. O registro fica para as revisões e documentos que já o citam. */
+  deletedAt?: string
   datasheetName?: string
   supplierId?: string
   cost: number
@@ -1279,6 +1580,8 @@ export interface Demand {
   purchaseOrderId?: string
   supplierId?: string
   estimatedCost?: number
+  /** Preço de venda unitário da demanda pedida na oportunidade. Compõe o CAC. */
+  unitPrice?: number
   budgetCategoryId?: string
   budgetPeriod?: string
   notes?: string
@@ -1423,9 +1726,10 @@ export interface OpportunityImplementation {
 export type OpportunityTemperature = 'Quente' | 'Morno' | 'Frio'
 export type OpportunityDeal = 'Venda' | 'Locação' | 'Recorrente'
 
-/** Meta comercial de uma empresa. O grupo só soma as metas; cada empresa grava a sua. */
+/** Meta comercial de uma empresa do cadastro interno. "Todas as empresas" só soma as metas; cada empresa tem a sua. */
 export interface SalesGoal {
   tenantId: string
+  companyId: string
   year: number
   amount: number
   /** Janeiro a dezembro. Sem isto, cada mês vale um doze avos. */
@@ -1444,8 +1748,10 @@ export interface Opportunity {
   partnerId: string
   title: string
   ownerId: string
-  /** Empresa dona do lançamento. Ausente só em dado antigo. */
+  /** Tenant dono do lançamento. Ausente só em dado antigo. */
   tenantId?: string
+  /** Empresa do cadastro interno. Nasce da empresa do cliente; sem ela, a empresa padrão. */
+  companyId?: string
   stage: OpportunityStage
   /** Valor do negócio (ticket). A proposta atualiza este número. */
   value: number
@@ -1513,6 +1819,8 @@ export interface Proposal {
   id: string
   opportunityId: string
   partnerId: string
+  /** Empresa herdada da oportunidade. Segue para o pedido e decide o Omie que o recebe. */
+  companyId?: string
   lines: ProposalLine[]
   discount: number
   validUntil: string
@@ -1585,6 +1893,25 @@ export interface ProjectMilestone {
   done: boolean
   ownerId?: string
   doneAt?: string
+}
+
+/**
+ * Pedido de avaliação de projeto feito numa ação da oportunidade. A Gestão analisa e decide;
+ * o projeto só nasce depois da aprovação, em Projetos.
+ */
+export interface ProjectRequest {
+  id: string
+  tenantId: string
+  opportunityId: string
+  title: string
+  deadline: string
+  status: 'Em análise' | 'Aprovada' | 'Recusada'
+  requestedBy: string
+  requestedAt: string
+  decidedBy?: string
+  decidedAt?: string
+  decisionNote?: string
+  projectId?: string
 }
 
 export interface Project {
@@ -2052,6 +2379,8 @@ export type InvoiceUnit = 'MRR' | 'Implantação' | 'Venda avulsa'
 export interface SaleInvoice {
   id: string
   tenantId: string
+  /** Empresa que emitiu a nota no Omie dela. Sem isto, a empresa padrão. */
+  companyId?: string
   /** Identidade fiscal. A mesma chave na mesma empresa é a mesma nota. */
   fiscalKey: string
   number: string
@@ -2066,6 +2395,28 @@ export interface SaleInvoice {
   ownerId?: string
   salesOrderId?: string
   opportunityId?: string
+}
+
+export type LegacyImportIssueKind = 'owner_missing' | 'owner_unknown'
+
+/**
+ * Pendência da importação do CRM anterior: a oportunidade entrou sem vendedor porque o arquivo não o informava
+ * ou o vendedor não existe no diretório. Some da lista quando a oportunidade ganha vendedor.
+ */
+export interface LegacyImportIssue {
+  id: string
+  tenantId: string
+  companyId?: string
+  /** Código do registro no CRM anterior. Uma pendência por código e empresa. */
+  legacyId: string
+  opportunityId: string
+  kind: LegacyImportIssueKind
+  givenOwnerId?: string
+  givenOwnerName?: string
+  detail: string
+  createdAt: string
+  resolvedAt?: string
+  resolvedBy?: string
 }
 
 /** Atendimento de canal (marketplace, integrador, revenda), ligado ao cliente e ao pedido. */

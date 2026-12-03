@@ -12,7 +12,7 @@ import ToastHost from './components/ToastHost.vue'
 import TourGuide from './components/TourGuide.vue'
 import { allocationOf } from './domain/budget'
 import { missingProfile } from './domain/organization'
-import { AREAS, areaDestination, areaOf, moduleFeature, moduleOf, navTarget, ownsItem, type NavItem } from './navigation'
+import { AREAS, areaDestination, areaOf, canOpen, moduleFeature, moduleOf, navTarget, ownsItem, type NavItem } from './navigation'
 import { useErpStore } from './stores/erp'
 import { useUiStore } from './stores/ui'
 import { PAGE_TOURS, WELCOME_KEY, WELCOME_TOUR, tourKey } from './tour/steps'
@@ -41,7 +41,7 @@ const areas = computed(() => AREAS.flatMap(area => {
 }))
 const areaHome = computed(() => currentArea.value ? areaDestination(currentArea.value, allowed) : undefined)
 const navigation = computed(() => (currentArea.value?.groups ?? [])
-  .map(group => ({ ...group, items: group.items.filter((item): item is NavItem & { to: string } => item.bar !== false && !!item.to && !item.pending && allowed(item.module)) }))
+  .map(group => ({ ...group, items: group.items.filter((item): item is NavItem & { to: string } => item.bar !== false && !!item.to && !item.pending && canOpen(item, allowed)) }))
   .filter(group => group.items.length))
 
 const openAlerts = computed(() => store.state.alerts.filter(alert => !alert.resolved))

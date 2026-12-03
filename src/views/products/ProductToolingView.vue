@@ -5,7 +5,7 @@ import { useRouter } from 'vue-router'
 import StatusBadge from '../../components/StatusBadge.vue'
 import { catalogOf, ensureClassPath, isTooling, toolingIssues } from '../../domain/catalog'
 import { moldMinutesPerPiece, toolLife, toolUsers } from '../../domain/engineering'
-import { TOOL_LIFE_ALERT } from '../../domain/engine'
+import { TOOL_LIFE_ALERT, companyOf } from '../../domain/engine'
 import { useErpStore } from '../../stores/erp'
 import { fmtNumber } from '../../utils/format'
 import { LIFE_TONE } from './shared'
@@ -25,7 +25,7 @@ const nearEnd = computed(() => tools.value.filter(row => row.life.used >= TOOL_L
 
 function create() {
   const classId = store.state.itemClasses.find(entry => entry.name === 'Moldes de injeção')?.id ?? ensureClassPath(store.state, ['Ferramental', 'Moldes de injeção'])
-  const created = store.createCatalogItem({ name: 'Novo molde', type: '08', unit: 'un', classId })
+  const created = store.createCatalogItem({ name: 'Novo molde', type: '08', unit: 'un', classId, companyId: companyOf(store.state)?.id ?? '' })
   if (created && typeof created === 'object') router.push(`/produtos/item/${created.id}?aba=ferramental`)
 }
 </script>

@@ -1,6 +1,6 @@
 # Contrato futuro do backend — Orçamentos
 
-Este documento registra o schema `t2_orcamentos` do `thalamus2-financas-api` (frontend `thalamus2-financas-web`). Os setores vêm da API de Pessoas (`GET /api/sectors`), nunca do schema dela. A primeira entrega oficial cobre grupos, categorias, orçamento anual com distribuição mensal e destinação por setor, previsão, retenção por saldo com decisão e alerta (detalhe na seção "Primeira entrega"); evento de pagamento Omie e planejamento assistido continuam no mockup. O DRE desta entrega é a leitura descrita na seção Primeira entrega. Não define a ordem do produto: cadastros, operação, compras e vendas seguem funcionando no frontend até a vez de cada um. Login, empresa e permissão ficam no schema `t2_core`. O mockup de Finanças tem o DRE e Orçamentos. O orçamento destina o valor da categoria a setores utilizadores. Não há centro de custo no módulo. Contas a pagar e contas a receber aparecem no menu como abas em estruturação, sem dado: o título continua no Omie até elas serem desenhadas junto com Gestão de contratos e Ativos. O mockup continua sendo a referência funcional. Há um tenant só; a empresa (Roboflex, Zontec) é cadastro do módulo Administração e nenhuma entidade de Orçamentos leva `company_id` ainda (decidido módulo a módulo). Não há grupo econômico nem visão consolidada, conforme `docs/multitenancy.md`.
+Este documento registra o schema `t2_orcamentos` do `thalamus2-financas-api` (frontend `thalamus2-financas-web`). Os setores vêm da API de Pessoas (`GET /api/sectors`), nunca do schema dela. A primeira entrega oficial cobre grupos, categorias, orçamento anual com distribuição mensal e destinação por setor, previsão, retenção por saldo com decisão e alerta (detalhe na seção "Primeira entrega"); planejamento assistido continua no mockup; o realizado do Omie tem reconciliação agendada na branch em revisão (seção "Estado da API (02/12/2026, branch ..., sem merge)"). O DRE desta entrega é a leitura descrita na seção Primeira entrega. Não define a ordem do produto: cadastros, operação, compras e vendas seguem funcionando no frontend até a vez de cada um. Login, empresa e permissão ficam no schema `t2_core`. O mockup de Finanças tem o DRE e Orçamentos. O orçamento destina o valor da categoria a setores utilizadores. Não há centro de custo no módulo. Contas a pagar e contas a receber aparecem no menu como abas em estruturação, sem dado: o título continua no Omie até elas serem desenhadas junto com Gestão de contratos e Ativos. O mockup continua sendo a referência funcional. Há um tenant só; a empresa (Roboflex, Zontec) é cadastro do módulo Administração e nenhuma entidade de Orçamentos leva `company_id` ainda (decidido módulo a módulo). Não há grupo econômico nem visão consolidada, conforme `docs/multitenancy.md`.
 
 ## Recursos
 
@@ -85,6 +85,7 @@ Rotas sob `core.session` e `feature:modulo.orcamentos.consultar`. Quem só consu
 | `POST /api/budget-exceptions/{id}/decision` | `liberar_saldo` | Liberar aplica o retido; recusar cancela a previsão. Justificativa obrigatória |
 | `GET /api/budget-alerts?status` | — | Alertas e bloqueios (com `exception_id` do bloqueio) |
 | `POST /api/budget-alerts/{id}/acknowledge` | responsável ou quem gere | Ciente no alerta de limiar; bloqueio só se encerra com a decisão |
+| `GET /api/my-tasks` | só sessão (sem `orcamentos.consultar`, lista vazia) | Minhas tarefas da casca no formato único: alertas abertos que a pessoa vê ("Orçamento em alerta · ano", com a ação Ciente quando pode dar ciente; "Lançamento retido por saldo" no bloqueio) e exceções pendentes que ela pode decidir ("Liberar X acima do saldo"), como `tasksForRole` do mockup. Etapa 1 do mockup v78, 30/11/2026 |
 
 Tabela nova: `budget_simulations` (`tenant_id`, `year`, `lines` json, `saved_by`, `saved_at`; única por empresa e ano).
 
@@ -105,13 +106,24 @@ O cálculo segue a regra 10 e `dre.ts`: receita, deduções, custos, variáveis,
 
 Ainda não foi entregue:
 
-- O realizado pago e recebido: o webhook de pagamento e estorno do Omie não existe. A API já soma `Realizado pago` e `Realizado recebido` no saldo e no planejamento, mas nada cria esses lançamentos; as colunas ficam zeradas.
+- O realizado pago e recebido: no `main` da API, o evento de pagamento do Omie não existe e nada cria `Realizado pago` e `Realizado recebido`, que a API já soma no saldo e no planejamento; as colunas ficam zeradas. A origem passa a existir na branch em revisão descrita abaixo.
 - A depreciação orçada, que vem de Ativos. No DRE a linha fica zerada até lá. A premiação também fica zerada até Indicadores ser oficial.
 - As contas a pagar e a receber.
-- A sincronização de categorias com o Omie, o vínculo com nota fiscal e as exceções "Sem categoria" e "Sem vínculo".
+- A sincronização de categorias com o Omie, o vínculo com nota fiscal e as exceções "Sem categoria" e "Sem vínculo" (a "Sem categoria" do pagamento está na branch em revisão).
 - O dossiê do assistente (mercado, internet, atas) continua texto de demonstração, como no mockup.
 
 Tudo isso continua no mockup.
+
+### Estado da API (02/12/2026, branch `financas-api-omie-pagamentos-realizado`, sem merge)
+
+A origem do realizado é uma reconciliação agendada, não um evento: o Omie não empurra pagamento.
+
+- `financas:omie-reconciliar` roda a cada 15 min (`FINANCAS_OMIE_RECONCILE_MINUTES`). Lê `ListarMovimentos` pela data de pagamento, com a empresa padrão (`OmieClient::forTenant`), paginado (teto de `FINANCAS_OMIE_MAX_PAGES` páginas por rodada, com retomada) e janela de sobreposição de 3 dias.
+- Idempotência por `OmieBudget` e `omie_payment_events` (id da baixa, único por tenant). Categoria sem mapa vira exceção "Sem categoria" e é reavaliada quando a categoria passa a existir.
+- Omie fora do ar, sem chave ou acima do limite não grava nada, e o realizado fica indisponível, nunca zero.
+- Adoção por tenant: `financas:omie-adotar {tenant} {aaaa-mm-dd}` ou `PUT /api/integrations/omie/payments/adoption` (`planejamento.gerir`). Sem data de adoção, nada é lido.
+- `POST /api/integrations/omie/payments/reconcile` (`planejamento.gerir`) roda uma rodada na hora. `GET /api/integrations/omie/payments/status` (`modulo.orcamentos.consultar`) devolve `available`, `stale`, `status` e `last_error`. O workspace e o DRE trazem o bloco `realized_source` com a mesma situação.
+- Pendências: estorno e pagamento parcial não tratados; formato de `ListarMovimentos` não conferido com conta real do Omie; sem filtro por data de alteração; mais de um Omie por tenant não resolvido; a tela ainda não mostra `realized_source` (decisão do mockup).
 
 ## Pré-requisitos da implementação
 

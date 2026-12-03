@@ -1,13 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import {
-  addDays, advanceRequisition, applyDueRevisions, approveInspection, assertUsable, availableQty, consumeStock, finishOperation, lineNeed, machineState, orderStage,
-  pauseOperation, pickOp, planOrder, purchaseLot, receiveOmieOrders, rejectInspection, reportProduction, scheduleOp, shipOrder, startOperation, today, type ErpState,
+  addDays, advanceRequisition, applyDueRevisions, assertUsable, availableQty, consumeStock, finishOperation, lineNeed, machineState, orderStage,
+  pauseOperation, pickOp, planOrder, purchaseLot, receiveOmieOrders, rejectInspection, reportProduction, scheduleOp, startOperation, today, type ErpState,
 } from '../domain/engine'
+import { inspectionChecklist, registerInspection } from '../domain/quality'
+import { collectDispatch, packShipment } from '../domain/shipping'
+import { reservePlanningStock } from '../domain/planning'
 import {
-  DEFAULT_PRICE_TABLE, addConversion, approvalIssues, approveItem, blockItem, convertQuantity, createItem, currentPrice, decideKeyChange, deleteItem,
-  catalogOf, discardBomVersion, inactivateItem, itemFlags, obsoleteItem, openBomVersion, openPendencies, productLifeTabs, requestKeyChange, restoreItem, setBomLine, similarItems, submitItem,
-  updateCommercial, updateCore, withCheckDigit,
+  DEFAULT_PRICE_TABLE, addConversion, convertQuantity, createItem, currentPrice, deleteItem, discardItemRevision, openItemRevision, productBlocks, publicationIssues,
+  catalogOf, discardBomVersion, itemFlags, openBomVersion, openPendencies, restoreItem, setBomLine, similarItems, updateStockLayer, updateSupplies,
+  updateCore, updateFiscal,
 } from '../domain/catalog'
+import { inactivateProduct, publishProduct } from '../domain/productRecord'
+import { moveSalesStage, requestPap } from '../domain/commercial'
 import {
   abcAnalysis, addBarcode, addMedia, addReformEntry, createModel, generateVariants, linkProject, nextBarcode, removeBarcode, saveRoutingStep,
   setMainBarcode, setPrice, setStandardCost, spedRegisters, suggestTaxes,
@@ -17,7 +22,6 @@ import {
   addActivity, contractService, createDemand, createOpportunity, createProject, createProposal, createPurchaseOrder, createTechnicalOrder, deliveryLead, loseOpportunity, toggleActivity,
   moveOpportunity, releaseRevision, tasksForRole, toggleMilestone, undoPick, updateProposal, setSalesGoal,
 } from '../domain/enterprise'
-import { requestChangeForOpportunity } from '../domain/engineering'
 import { absorbOmieCategories, acknowledgeAlert, applyBudgetApproach, applyBudgetSimulation, budgetPlanBriefing, applyOmiePayment, applyPriorSeasonality, applyRemoteCategories, budgetSummary, categoryOf, createBudgetCategory, createBudgetGroup, decideBudgetException, financeSnapshot, linkBudgetInvoice, notifiedUsers, rangeSummary, saveBudgetSimulation, seesBudgetException, setBudget, setCategoryAssignment, setGroupBudget, setSectorAllocations, updateBudgetCategory, upsertForecast, viewerCategoryScope } from '../domain/budget'
 import { assetDepreciation, dreReading, dreStatement, periodLabel, superaEstimate } from '../domain/dre'
 import { createSeedState } from '../mocks/seed'
@@ -70,24 +74,17 @@ describe('cenário de demonstração', () => {
     expect(structure.some(action => action.kind === 'Fiscal')).toBe(false)
   })
 
-  it('a lista deixa a versão vigente em Ativos e a versão em desenvolvimento em Em Revisão', () => {
+  it('a lista põe a versão publicada em Ativos e a revisão aberta em Em criação ou revisão', () => {
     const state = createSeedState()
     const ext = state.items.find(item => item.id === 'pa-a11-ext')!
-    expect(productLifeTabs(state, ext)).toEqual(['active', 'review'])
-    expect(productLifeTabs(state, state.items.find(item => item.id === 'mp-abs-cinza')!)).toEqual(['draft'])
-    expect(productLifeTabs(state, state.items.find(item => item.id === 'cp-pelic-11')!)).toEqual(['draft'])
-    expect(productLifeTabs(state, state.items.find(item => item.id === 'im-rack')!)).toEqual(['inactive'])
+    expect(productBlocks(ext)).toEqual(['revisao', 'ativo'])
+    expect(productBlocks(state.items.find(item => item.id === 'mp-abs-cinza')!)).toEqual(['revisao'])
+    expect(productBlocks(state.items.find(item => item.id === 'im-rack')!)).toEqual(['inativo'])
     const abs = state.items.find(item => item.id === 'mp-abs')!
-    expect(productLifeTabs(state, abs)).toEqual(['active'])
-    for (const life of ['Bloqueado', 'Obsoleto', 'Inativação pendente'] as const) {
-      catalogOf(abs).lifecycle = life
-      expect(productLifeTabs(state, abs)).toEqual(['active'])
-    }
-    catalogOf(abs).lifecycle = 'Inativo'
-    expect(productLifeTabs(state, abs)).toEqual(['inactive'])
-    catalogOf(abs).lifecycle = 'Ativo'
-    state.productRevisions.push({ id: 'rev-abs-b', itemId: abs.id, code: 'B', status: 'Rascunho', createdAt: '', checklist: [], notes: '' })
-    expect(productLifeTabs(state, abs)).toEqual(['active', 'review'])
+    expect(productBlocks(abs)).toEqual(['ativo'])
+    openItemRevision(state, abs.id, 'Eduardo', 'Engenharia')
+    expect(productBlocks(abs)).toEqual(['revisao', 'ativo'])
+    expect(new Set(state.items.map(item => catalogOf(item).lifecycle))).toEqual(new Set(['Em criação ou revisão', 'Ativo', 'Inativo']))
   })
 
   it('abre um tenant zerado só com a empresa padrão, o Admin e o catálogo do código', () => {
@@ -201,7 +198,9 @@ describe('chão de fábrica', () => {
     startOperation(state, op.id, rework.id, 'Teste')
     reportProduction(state, op.id, rework.id, 2, 0, '', 'Teste')
     finishOperation(state, op.id, rework.id, 'Teste')
-    approveInspection(state, op.id, 'Teste')
+    const checks = inspectionChecklist(state, op.itemId).items.map(item => ({ item, ok: true }))
+    expect(() => registerInspection(state, { opId: op.id, stage: 'Final', decision: 'OK', checks }, 'Teste')).toThrow(/próprio lote/)
+    registerInspection(state, { opId: op.id, stage: 'Final', decision: 'OK', checks }, 'Inspetor')
     expect(state.salesOrders.find(order => order.id === 'PV-2026-1041')!.shipment?.status).toBe('Aguardando conferência')
   })
 })
@@ -256,12 +255,10 @@ describe('ERP integrado', () => {
     expect(state.syncLogs.some(entry => entry.entity === 'Cobrança de assistência' && entry.reference === order.id && entry.direction === 'Thalamus → Omie')).toBe(true)
   })
 
-  it('libera revisão somente com checklist completo', () => {
+  it('libera a versão de estrutura sem checklist nem segundo aprovador', () => {
     const state = createSeedState()
-    const revision = state.productRevisions.find(entry => entry.status === 'Rascunho')!
-    expect(() => releaseRevision(state, revision.id, 'Engenharia')).toThrow('checklist')
-    revision.checklist.forEach(entry => { entry.done = true })
-    releaseRevision(state, revision.id, 'Engenharia')
+    const revision = state.productRevisions.find(entry => entry.status === 'Rascunho' && entry.lines?.length)!
+    releaseRevision(state, revision.id, 'Eduardo')
     expect(revision.status).toBe('Liberada')
     expect(state.items.find(item => item.id === revision.itemId)!.revision).toBe(revision.code)
   })
@@ -681,7 +678,7 @@ describe('CRM e propostas', () => {
     const state = createSeedState()
     loseOpportunity(state, 'OPP-26042', 'Preço', 'Comercial')
     expect(state.opportunities.find(entry => entry.id === 'OPP-26042')!.stage).toBe('Perdido')
-    expect(state.proposals.find(entry => entry.id === 'PROP-26018')!).toMatchObject({ status: 'Cancelada', cancelReason: expect.stringContaining('Preço') })
+    expect(state.proposals.find(entry => entry.id === 'PROP-26042-v2')!).toMatchObject({ status: 'Cancelada', cancelReason: expect.stringContaining('Preço') })
   })
 
   it('reunião entra na agenda de quem criou, convida o contato e o vendedor se for outra pessoa', () => {
@@ -692,7 +689,7 @@ describe('CRM e propostas', () => {
     expect(byOther.calendar?.guests.map(guest => guest.name)).toEqual(['Marcelo Dias', 'Camila Nunes'])
     expect(byOther.details).toBe('Pauta da parada')
 
-    const bySeller = addActivity(state, 'OPP-26042', { type: 'Reunião', text: 'Retorno da operação', at: '2026-11-07T15:00:00.000Z' }, 'Camila Nunes', 'u12')
+    const bySeller = addActivity(state, 'OPP-26042', { type: 'Reunião', text: 'Retorno da operação', details: 'Ouvir a operação', at: '2026-11-07T15:00:00.000Z' }, 'Camila Nunes', 'u12')
     expect(bySeller.calendar?.guests.map(guest => guest.role)).toEqual(['contato'])
 
     const task = addActivity(state, 'OPP-26042', { type: 'Tarefa', text: 'Enviar a ata', at: '2026-11-08T09:00:00.000Z', details: '  Mandar a ata em PDF  ' }, 'Lucas Lima', 'u16')
@@ -702,12 +699,12 @@ describe('CRM e propostas', () => {
     expect(call.details).toBeUndefined()
 
     state.opportunities.find(entry => entry.id === 'OPP-26044')!.contact = ''
-    expect(() => addActivity(state, 'OPP-26044', { type: 'Reunião', text: 'Sem contato', at: '2026-11-08T09:00:00.000Z' }, 'Lucas Lima', 'u16')).toThrow(/contato/)
+    expect(() => addActivity(state, 'OPP-26044', { type: 'Reunião', text: 'Sem contato', details: 'Apresentar', at: '2026-11-08T09:00:00.000Z' }, 'Lucas Lima', 'u16')).toThrow(/contato/)
   })
 
   it('concluir a reunião anexa a transcrição e a gravação uma vez', () => {
     const state = createSeedState()
-    const meeting = addActivity(state, 'OPP-26042', { type: 'Reunião', text: 'Fechar o lote', at: '2026-11-06T15:00:00.000Z', attachments: [{ name: 'pauta.pdf', size: 12, mime: 'application/pdf' }] }, 'Lucas Lima', 'u16')
+    const meeting = addActivity(state, 'OPP-26042', { type: 'Reunião', text: 'Fechar o lote', details: 'Fechar quantidades', at: '2026-11-06T15:00:00.000Z', attachments: [{ name: 'pauta.pdf', size: 12, mime: 'application/pdf' }] }, 'Lucas Lima', 'u16')
     toggleActivity(state, 'OPP-26042', meeting.id, 'Lucas Lima')
     const done = state.opportunities.find(entry => entry.id === 'OPP-26042')!.activities.find(entry => entry.id === meeting.id)!
     expect(done.attachments?.map(file => file.kind)).toEqual(['arquivo', 'transcrição', 'gravação'])
@@ -717,18 +714,18 @@ describe('CRM e propostas', () => {
     expect(done.attachments?.filter(file => file.source === 'google')).toHaveLength(2)
   })
 
-  it('o PAP da oportunidade vira mudança de engenharia ligada a ela', () => {
+  it('o PAP da oportunidade vira pedido de revisão em avaliação na Engenharia', () => {
     const state = createSeedState()
-    const change = requestChangeForOpportunity(state, 'OPP-26044', 'Camila')
-    expect(change.opportunityId).toBe('OPP-26044')
-    expect(change.stage).toBe('Solicitada')
-    setSalesGoal(state, 'tenant-roboflex', 2026, 1000, undefined, 'Camila')
-    const goal = state.salesGoals.find(entry => entry.tenantId === 'tenant-roboflex')!
+    const pap = requestPap(state, 'OPP-26044', { title: 'Adaptar o case', deadline: addDays(today(), 10) }, 'Camila')
+    expect(pap).toMatchObject({ origin: 'Oportunidade comercial', originCode: 'OPP-26044', opportunityId: 'OPP-26044', status: 'Em avaliação' })
+    expect(state.engineeringChanges.some(change => change.papId === pap.id)).toBe(false)
+    setSalesGoal(state, 'tenant-roboflex', 'EMP-1', 2026, 1000, undefined, 'Camila')
+    const goal = state.salesGoals.find(entry => entry.tenantId === 'tenant-roboflex' && entry.companyId === 'EMP-1')!
     expect(goal.amount).toBe(1000)
     expect(goal.monthlyAmounts).toHaveLength(12)
     expect(goal.monthlyAmounts!.reduce((sum, value) => sum + value, 0)).toBe(1000)
-    setSalesGoal(state, 'tenant-roboflex', 2026, 0, [100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 50], 'Camila')
-    expect(state.salesGoals.find(entry => entry.tenantId === 'tenant-roboflex')!.amount).toBe(150)
+    setSalesGoal(state, 'tenant-roboflex', 'EMP-1', 2026, 0, [100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 50], 'Camila')
+    expect(state.salesGoals.find(entry => entry.tenantId === 'tenant-roboflex' && entry.companyId === 'EMP-1')!.amount).toBe(150)
   })
 })
 
@@ -759,41 +756,85 @@ describe('assistência e projetos', () => {
 describe('cadastro de itens', () => {
   const classOf = (state: ErpState) => state.itemClasses[0].id
   const novo = (state: ErpState, extra: Partial<{ name: string; type: '01' | '04'; unit: string }> = {}) =>
-    createItem(state, { name: 'Resina experimental azul', type: '01', unit: 'kg', classId: classOf(state), ...extra }, 'Eduardo', 'Engenharia')
+    createItem(state, { name: 'Resina experimental azul', type: '01', unit: 'kg', classId: classOf(state), companyId: 'EMP-1', ...extra }, 'Eduardo', 'Engenharia')
 
   it('cria em criação com código sequencial, exige classificação e respeita o papel', () => {
     const state = createSeedState()
     const item = novo(state)
     expect(item.code).toMatch(/^RF-\d{5}$/)
     expect(Number(item.code.slice(3))).toBeGreaterThan(10006)
-    expect(item.catalog?.lifecycle).toBe('Em criação')
-    expect(() => createItem(state, { name: 'Sem nó', type: '01', unit: 'kg', classId: '' }, 'Eduardo', 'Engenharia')).toThrow(/Classifique/)
-    expect(() => createItem(state, { name: 'Pelo comercial', type: '01', unit: 'kg', classId: classOf(state) }, 'Camila', 'Comercial')).toThrow(/Engenharia/)
+    expect(item.catalog?.lifecycle).toBe('Em criação ou revisão')
+    expect(item.companyId).toBe('EMP-1')
+    expect(() => createItem(state, { name: 'Sem nó', type: '01', unit: 'kg', classId: '', companyId: 'EMP-1' }, 'Eduardo', 'Engenharia')).toThrow(/Classifique/)
+    expect(() => createItem(state, { name: 'Sem empresa', type: '01', unit: 'kg', classId: classOf(state), companyId: '' }, 'Eduardo', 'Engenharia')).toThrow(/empresa/)
+    expect(() => createItem(state, { name: 'Pelo comercial', type: '01', unit: 'kg', classId: classOf(state), companyId: 'EMP-1' }, 'Camila', 'Comercial')).toThrow(/Engenharia/)
     expect(similarItems(state, 'ABS cinza especial', item.id).some(entry => entry.id === 'mp-abs-cinza')).toBe(true)
   })
 
-  it('homologa por papel e só ativa com fiscal, estrutura e comercial completos', () => {
+  it('publica só com os obrigatórios do tipo: quem gere o ciclo publica, sem segundo aprovador', () => {
     const state = createSeedState()
     const item = novo(state, { name: 'Case de teste', type: '04', unit: 'un' })
-    submitItem(state, item.id, 'Eduardo', 'Engenharia')
-    expect(() => approveItem(state, item.id, 'fiscal', 'Camila', 'Comercial')).toThrow(/papel|perfil/)
-    expect(() => approveItem(state, item.id, 'fiscal', 'Patrícia', 'Financeiro')).toThrow(/NCM/)
-    item.catalog!.ncm = '39269090'
-    item.catalog!.cClassTrib = '000001'
-    expect(() => approveItem(state, item.id, 'fiscal', 'Patrícia', 'Financeiro')).toThrow(/CEST/)
-    item.catalog!.cest = '28.061.00'
-    expect(approveItem(state, item.id, 'fiscal', 'Patrícia', 'Financeiro')).toBe('Em homologação')
-    expect(() => approveItem(state, item.id, 'pcp', 'Paulo', 'PCP')).toThrow(/estrutura/)
-    item.bom = [{ itemId: 'se-mold-a11', quantity: 1 }]
-    item.routing = [{ id: 'r1', name: 'Montar', resourceId: 'mont1', minutesPerUnit: 1, instructions: [] }]
-    approveItem(state, item.id, 'pcp', 'Paulo', 'PCP')
-    expect(() => approveItem(state, item.id, 'comercial', 'Camila', 'Comercial')).toThrow(/comercial|EAN/)
-    updateCommercial(state, item.id, { commercialName: 'Case teste', brand: 'Roboflex Hard', productLine: 'Teste', categories: ['Cases robustos'] }, 'Camila', 'Comercial')
-    addBarcode(state, item.id, { code: withCheckDigit('789100000099'), kind: 'EAN-13', unit: 'un', main: true }, 'Camila', 'Comercial')
-    expect(() => approveItem(state, item.id, 'comercial', 'Camila', 'Comercial')).toThrow(/preço/)
+    const missing = publicationIssues(state, item)
+    expect(missing).toEqual(expect.arrayContaining(['Peso líquido', 'NCM', 'Preço de venda', 'Estrutura']))
+    expect(missing).not.toContain('Categoria de orçamento')
+    expect(() => publishProduct(state, item.id, 'Eduardo', 'Engenharia')).toThrow(/preencha/)
+    expect(() => updateFiscal(state, item.id, { ncm: '39269090', exTipi: '', cest: '', origin: '0', gtinTax: '' }, 'Patrícia', 'Financeiro')).toThrow(/CEST/)
+    updateFiscal(state, item.id, { ncm: '39269090', exTipi: '', cest: '28.061.00', origin: '0', gtinTax: '' }, 'Patrícia', 'Financeiro')
+    const stock = { location: 'A-1', minimum: 0, leadTimeDays: 0, weightKg: 0.8, grossWeightKg: 0.95, lengthCm: 30, widthCm: 20, heightCm: 5, minLot: 0, lotMultiple: 0, lot: false, expiry: false, serial: false, allowNegative: false }
+    expect(() => updateStockLayer(state, item.id, { ...stock, grossWeightKg: 0.5 }, 'Eduardo', 'Engenharia')).toThrow(/bruto/)
+    updateStockLayer(state, item.id, stock, 'Eduardo', 'Engenharia')
     setPrice(state, item.id, { tableId: DEFAULT_PRICE_TABLE, unit: 'un', value: 300, validFrom: today() }, 'Camila', 'Comercial')
-    expect(approveItem(state, item.id, 'comercial', 'Camila', 'Comercial')).toBe('Ativo')
-    expect(item.catalog!.audit.some(entry => entry.field === 'Situação' && entry.to === 'Ativo')).toBe(true)
+    const revision = openBomVersion(state, item.id, 'Primeira estrutura', 'Eduardo', 'Engenharia')
+    setBomLine(state, revision.id, 'se-mold-a11', 1, 'Eduardo', 'Engenharia')
+    saveRoutingStep(state, item.id, { name: 'Montar', resourceId: 'mont1', minutesPerUnit: 1, instructions: [] }, 'Eduardo', 'Engenharia')
+    expect(publicationIssues(state, item)).toEqual([])
+    expect(() => publishProduct(state, item.id, 'Camila', 'Comercial')).toThrow(/Ciclo|perfil|Engenharia/)
+    const result = publishProduct(state, item.id, 'Eduardo', 'Engenharia')
+    expect(result.version).toBe(1)
+    expect(catalogOf(item)).toMatchObject({ lifecycle: 'Ativo', publishedVersion: 1 })
+    expect(catalogOf(item).history[0]).toMatchObject({ version: 1, actor: 'Eduardo' })
+    expect(catalogOf(item).fiscalSync?.status).toBe('Enviar ao Omie')
+    expect(item.bom?.[0].itemId).toBe('se-mold-a11')
+  })
+
+  it('a revisão versiona o cadastro inteiro, recusa publicar sem mudança e grava o antes e depois', () => {
+    const state = createSeedState()
+    const item = state.items.find(entry => entry.id === 'cp-paraf')!
+    const version = catalogOf(item).publishedVersion
+    const core = { name: item.name, type: item.type, unit: item.unit, classId: item.catalog!.classId }
+    expect(() => updateCore(state, item.id, { ...core, name: 'Outro nome' }, 'Eduardo', 'Engenharia')).toThrow(/revisão|criação/)
+    const draft = openItemRevision(state, item.id, 'Eduardo', 'Engenharia')
+    expect(catalogOf(draft).lifecycle).toBe('Em criação ou revisão')
+    expect(catalogOf(item).lifecycle).toBe('Ativo')
+    expect(() => publishProduct(state, item.id, 'Eduardo', 'Engenharia')).toThrow('Nenhuma alteração identificada em relação à versão publicada.')
+    expect(() => updateCore(state, item.id, { ...core, type: '07' }, 'Eduardo', 'Engenharia')).toThrow(/tipo/)
+    updateCore(state, item.id, { ...core, unit: 'pç' }, 'Eduardo', 'Engenharia')
+    expect(item.unit).not.toBe('pç')
+    publishProduct(state, item.id, 'Eduardo', 'Engenharia')
+    expect(item.unit).toBe('pç')
+    expect(item.draft).toBeUndefined()
+    const entry = catalogOf(item).history[0]
+    expect(entry.version).toBe(version + 1)
+    expect(entry.events).toEqual(expect.arrayContaining([{ label: 'Unidade', before: core.unit, after: 'pç' }]))
+
+    openItemRevision(state, item.id, 'Eduardo', 'Engenharia')
+    updateCore(state, item.id, { ...core, unit: 'pç', name: 'Parafuso descartado' }, 'Eduardo', 'Engenharia')
+    discardItemRevision(state, item.id, 'Eduardo', 'Engenharia')
+    expect(item.name).toBe(core.name)
+    expect(item.draft).toBeUndefined()
+  })
+
+  it('bloco travado pelo tipo não é exigido nem editado', () => {
+    const state = createSeedState()
+    const part = novo(state, { name: 'Resina de teste', type: '01', unit: 'kg' })
+    expect(publicationIssues(state, part)).not.toContain('Peso líquido')
+    expect(part.catalog!.budgetCategory).toBe('Matéria-prima')
+    updateSupplies(state, part.id, { budgetCategory: '', patrimonial: false }, 'Carlos', 'Compras')
+    expect(publicationIssues(state, part)).toContain('Categoria de orçamento')
+    updateSupplies(state, part.id, { budgetCategory: 'Matéria-prima', patrimonial: false }, 'Carlos', 'Compras')
+    expect(publicationIssues(state, part)).not.toContain('Categoria de orçamento')
+    const finished = novo(state, { name: 'Case travado', type: '04', unit: 'un' })
+    expect(() => updateSupplies(state, finished.id, { budgetCategory: 'Matéria-prima', patrimonial: false }, 'Carlos', 'Compras')).toThrow(/não se aplica/)
   })
 
   it('recusa EAN inválido ou repetido e grava auditoria por campo', () => {
@@ -803,40 +844,20 @@ describe('cadastro de itens', () => {
     expect(() => addBarcode(state, item.id, { code: '7891000000001', kind: 'EAN-13', unit: 'kg', main: true }, 'Marina', 'Gestor')).toThrow(/verificador/)
     expect(() => addBarcode(state, item.id, { code: owner.catalog!.gtin, kind: 'EAN-13', unit: 'kg', main: true }, 'Marina', 'Gestor')).toThrow(owner.code)
     const before = item.catalog!.version
-    updateCore(state, item.id, { name: 'Resina azul', type: '01', unit: 'kg', classId: classOf(state) }, 'Eduardo', 'Engenharia')
+    updateCore(state, item.id, { name: 'Resina azul', type: '01', unit: 'kg', classId: classOf(state), companyId: 'EMP-1' }, 'Eduardo', 'Engenharia')
     expect(item.catalog!.version).toBe(before + 1)
     expect(item.catalog!.audit[0]).toMatchObject({ field: 'Descrição', from: 'Resina experimental azul', to: 'Resina azul', actor: 'Eduardo' })
   })
 
-  it('congela tipo e unidade do ativo e muda campo-chave só por exceção aprovada por outra pessoa', () => {
+  it('inativo não entra em compra nem proposta; só produto Ativo é usado', () => {
     const state = createSeedState()
-    const item = state.items.find(entry => entry.id === 'cp-paraf')!
-    const core = { name: item.name, type: item.type, unit: item.unit, classId: item.catalog!.classId }
-    expect(() => updateCore(state, item.id, { ...core, type: '07' }, 'Eduardo', 'Engenharia')).toThrow(/tipo/)
-    expect(() => updateCore(state, item.id, { ...core, unit: 'cento' }, 'Eduardo', 'Engenharia')).toThrow(/origem/)
-    expect(() => requestKeyChange(state, item.id, 'unit', 'pç', 'Padronizar com o Omie', 'Eduardo', 'Engenharia')).toThrow(/origem/)
-    const request = requestKeyChange(state, item.id, 'unit', 'pç', 'Padronizar com o Omie', 'Eduardo', 'Engenharia', { module: 'OP', id: 'OP-10' })
-    expect(catalogOf(item).lifecycle).toBe('Alteração pendente')
-    expect(item.unit).not.toBe('pç')
-    expect(() => decideKeyChange(state, item.id, request.id, true, '', 'Eduardo', 'Gestor')).toThrow(/própria/)
-    expect(() => decideKeyChange(state, item.id, request.id, true, '', 'Paulo', 'PCP')).toThrow(/gestão/)
-    decideKeyChange(state, item.id, request.id, true, '', 'Marina', 'Gestor')
-    expect(item.unit).toBe('pç')
-    expect(catalogOf(item).lifecycle).toBe('Ativo')
-    expect(request).toMatchObject({ status: 'Aprovada', decidedBy: 'Marina' })
-  })
-
-  it('bloqueado não entra em compra nem proposta, e obsoleto ainda é consumido', () => {
-    const state = createSeedState()
-    blockItem(state, 'mp-abs', 'Fornecedor reprovado na auditoria', 'Marina', 'Gestor')
-    expect(() => materialDemand(state, 'mp-abs', 10)).toThrow(/bloqueado/)
-    blockItem(state, 'pa-a11-ext', 'Recall em análise', 'Marina', 'Gestor')
-    const opportunity = createOpportunity(state, { partnerId: 'c1', title: 'Teste', ownerId: 'u12', value: 0, expectedClose: '2026-11-30', source: 'Site', nextAction: 'Ligar', itemIds: ['pa-a11-ext'], quantity: 5 }, 'Comercial')
-    expect(() => createProposal(state, opportunity.id, 'Comercial')).toThrow(/bloqueado/)
-    obsoleteItem(state, 'mp-abs', 'Substituído pelo ABS UV', 'Marina', 'Gestor')
-    const demand = materialDemand(state, 'mp-abs', 1)
-    attendDemandFromStock(state, demand.id, 'Almoxarifado')
-    expect(demand.status).toBe('Atendida')
+    expect(() => inactivateProduct(state, 'mp-abs', '', 'Marina', 'Gestor')).toThrow(/justificativa/)
+    inactivateProduct(state, 'mp-abs', 'Fornecedor reprovado na auditoria', 'Marina', 'Gestor')
+    expect(() => materialDemand(state, 'mp-abs', 10)).toThrow(/inativo|Inativo/)
+    inactivateProduct(state, 'pa-a11-imp', 'Fora de linha', 'Marina', 'Gestor')
+    const opportunity = createOpportunity(state, { partnerId: 'c1', title: 'Teste', ownerId: 'u12', value: 0, expectedClose: '2026-11-30', source: 'Site', nextAction: 'Ligar', itemIds: ['pa-a11-imp'], quantity: 5 }, 'Comercial')
+    expect(() => createProposal(state, opportunity.id, 'Comercial')).toThrow(/inativo|Inativo/)
+    expect(() => inactivateProduct(state, 'pa-a11-ext', 'Revisão aberta', 'Marina', 'Gestor')).toThrow(/revisão aberta/)
   })
 
   it('baixa lotes por FEFO e recusa saldo negativo', () => {
@@ -854,15 +875,14 @@ describe('cadastro de itens', () => {
     const state = createSeedState()
     const item = state.items.find(entry => entry.id === 'pa-a11-imp')!
     const previous = item.currentRevisionId!
-    const revision = openBomVersion(state, item.id, 'Trocar parafusos', 'Eduardo', 'Engenharia')
+    openItemRevision(state, item.id, 'Eduardo', 'Engenharia')
+    const revision = state.productRevisions.find(entry => entry.itemId === item.id && entry.status === 'Rascunho')!
     expect(() => setBomLine(state, revision.id, item.id, 1, 'Eduardo', 'Engenharia')).toThrow(/si mesmo/)
     expect(() => setBomLine(state, revision.id, 'mp-abs-cinza', 1, 'Eduardo', 'Engenharia')).toThrow(/criação/)
     expect(() => setBomLine(state, revision.id, 'cp-paraf', 0, 'Eduardo', 'Engenharia')).toThrow(/maior/)
     setBomLine(state, revision.id, 'cp-paraf', 12, 'Eduardo', 'Engenharia')
-    revision.checklist.forEach(entry => { entry.done = true })
     const future = new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10)
-    expect(() => releaseRevision(state, revision.id, 'Eduardo', future)).toThrow(/outra pessoa/)
-    releaseRevision(state, revision.id, 'Paulo', future)
+    publishProduct(state, item.id, 'Eduardo', 'Engenharia', future)
     expect(item.currentRevisionId).toBe(previous)
     expect(state.productRevisions.find(entry => entry.id === previous)!.validTo).toBeTruthy()
     applyDueRevisions(state, future)
@@ -874,21 +894,24 @@ describe('cadastro de itens', () => {
   it('recusa conversão inválida e cadeia, e a inativação deixa o que já está aberto seguir', () => {
     const state = createSeedState()
     const item = state.items.find(entry => entry.id === 'mp-abs')!
+    expect(() => addConversion(state, item.id, { unit: 'big-bag', factor: 500, context: 'Compra' }, 'Carlos', 'Compras')).toThrow(/revisão/)
+    openItemRevision(state, item.id, 'Eduardo', 'Engenharia')
     expect(() => addConversion(state, item.id, { unit: 'kg', factor: 25, context: 'Compra' }, 'Carlos', 'Compras')).toThrow(/base/)
     expect(() => addConversion(state, item.id, { unit: 'big-bag', factor: 0, context: 'Compra' }, 'Carlos', 'Compras')).toThrow(/maior/)
     addConversion(state, item.id, { unit: 'big-bag', factor: 500, context: 'Compra' }, 'Carlos', 'Compras')
+    expect(() => convertQuantity(item, 2, 'big-bag', 'kg')).toThrow()
+    publishProduct(state, item.id, 'Eduardo', 'Engenharia')
     expect(convertQuantity(item, 2, 'big-bag', 'kg')).toBe(1000)
     expect(() => convertQuantity(item, 1, 'saco', 'big-bag')).toThrow(/cadeia/)
     const stock = item.stock
     expect(openPendencies(state, item.id).length).toBeGreaterThan(0)
-    const pending = requestKeyChange(state, item.id, 'name', 'ABS fora de linha', 'Troca pedida na ordem', 'Eduardo', 'Engenharia', { module: 'OS', id: 'OS-4' })
-    inactivateItem(state, item.id, 'Fim de linha', 'Marina', 'Gestor')
+    const version = catalogOf(item).publishedVersion
+    inactivateProduct(state, item.id, 'Fim de linha', 'Marina', 'Gestor')
     expect(item.catalog!.lifecycle).toBe('Inativo')
     expect(item.stock).toBe(stock)
-    expect(item.name).not.toBe('ABS fora de linha')
-    expect(pending.status).toBe('Recusada')
-    expect(pending.note).toMatch(/inativado/)
-    expect(() => requestKeyChange(state, item.id, 'name', 'Outro', 'Depois', 'Eduardo', 'Engenharia', { module: 'OS', id: 'OS-5' })).toThrow(/inativo/)
+    expect(catalogOf(item).publishedVersion).toBe(version)
+    expect(catalogOf(item).history[0].events).toEqual(expect.arrayContaining([{ label: 'Justificativa da inativação', before: '—', after: 'Fim de linha' }]))
+    expect(() => inactivateProduct(state, item.id, 'De novo', 'Marina', 'Gestor')).toThrow(/Ativo/)
   })
 
   it('apaga de verdade o cadastro em criação nunca usado e exclui logicamente o que já foi usado', () => {
@@ -924,25 +947,29 @@ describe('cadastro completo: camadas estendidas', () => {
     const state = createSeedState()
     const imp = find(state, 'pa-a11-imp')
     const start = addDays(today(), 5)
+    const next = addDays(today(), 40)
+    const before = currentPrice(imp)!
+    openItemRevision(state, imp.id, 'Eduardo', 'Engenharia')
+    expect(() => setStandardCost(state, imp.id, 130, addDays(today(), -1), 'Retroativo', 'Paulo', 'PCP')).toThrow(/vigência/)
     setStandardCost(state, imp.id, 120, start, 'Reajuste do bumper', 'Paulo', 'PCP')
+    setPrice(state, imp.id, { tableId: 'TP-ECOM', unit: 'un', value: 479, validFrom: next }, 'Camila', 'Comercial')
+    expect(() => setPrice(state, imp.id, { tableId: 'TP-ECOM', unit: 'cx', value: 1, validFrom: next }, 'Camila', 'Comercial')).toThrow(/conversão/)
+    expect(currentPrice(imp, 'TP-ECOM', 'un', next)!.value).not.toBe(479)
+    publishProduct(state, imp.id, 'Eduardo', 'Engenharia')
     expect(imp.cost).toBe(112)
     applyDueRevisions(state, start)
     expect(imp.cost).toBe(120)
-    expect(() => setStandardCost(state, imp.id, 130, addDays(today(), -1), 'Retroativo', 'Paulo', 'PCP')).toThrow(/vigência/)
-
-    const before = currentPrice(imp)!
-    const next = addDays(today(), 40)
-    setPrice(state, imp.id, { tableId: 'TP-ECOM', unit: 'un', value: 479, validFrom: next }, 'Camila', 'Comercial')
     const ecom = imp.catalog!.prices.filter(entry => entry.tableId === 'TP-ECOM').sort((a, b) => a.validFrom.localeCompare(b.validFrom))
     expect(ecom[0].validTo).toBe(addDays(next, -1))
     expect(currentPrice(imp)!.value).toBe(before.value)
     expect(currentPrice(imp, 'TP-ECOM', 'un', next)!.value).toBe(479)
-    expect(() => setPrice(state, imp.id, { tableId: 'TP-ECOM', unit: 'cx', value: 1, validFrom: next }, 'Camila', 'Comercial')).toThrow(/conversão/)
   })
 
-  it('kit virtual explode em componentes no pedido e a expedição baixa cada componente', () => {
+  it('kit virtual explode em componentes no pedido (produtos e serviço) e a expedição baixa só os produtos', () => {
     const state = createSeedState()
-    expect(approveItem(state, 'kt-vitrine', 'comercial', 'Camila', 'Comercial')).toBe('Ativo')
+    const opportunityBefore = createOpportunity(state, { partnerId: 'c4', title: 'Antes', ownerId: 'u12', value: 0, expectedClose: '2026-11-30', source: 'Site', nextAction: 'Ligar', itemIds: ['kt-vitrine'], quantity: 1 }, 'Comercial')
+    expect(() => createProposal(state, opportunityBefore.id, 'Comercial')).toThrow(/criação/)
+    expect(publishProduct(state, 'kt-vitrine', 'Eduardo', 'Engenharia').version).toBe(1)
     const opportunity = createOpportunity(state, { partnerId: 'c4', title: 'Vitrine', ownerId: 'u12', value: 0, expectedClose: '2026-11-30', source: 'Site', nextAction: 'Ligar', itemIds: ['kt-vitrine'], quantity: 2 }, 'Comercial')
     const proposal = createProposal(state, opportunity.id, 'Comercial')
     expect(proposal.lines[0].unitPrice).toBe(470)
@@ -950,16 +977,23 @@ describe('cadastro completo: camadas estendidas', () => {
     advanceProposal(state, proposal.id, 'Comercial')
     const order = state.salesOrders.find(entry => entry.id === proposal.salesOrderId)!
     expect(order.itemId).toBe('pa-a11-imp')
-    expect(order.lines!.map(line => [line.itemId, line.quantity, line.kitId])).toEqual([['pa-a11-imp', 2, 'kt-vitrine'], ['cp-pelic', 4, 'kt-vitrine']])
+    expect(order.lines!.map(line => [line.itemId ?? line.serviceId, line.quantity, line.kitId, !!line.isService])).toEqual([
+      ['pa-a11-imp', 2, 'kt-vitrine', false], ['cp-pelic', 4, 'kt-vitrine', false], ['sv-inst', 2, 'kt-vitrine', true],
+    ])
     expect(order.lines!.reduce((sum, line) => sum + line.quantity * line.unitPrice, 0)).toBeCloseTo(940, 0)
 
     const imp = find(state, 'pa-a11-imp')
     const film = find(state, 'cp-pelic')
-    imp.stock = 10
+    imp.stock += 10
+    film.stock += 20
+    const impBefore = imp.stock
     const filmBefore = film.stock
-    order.shipment = { status: 'Conferido' } as never
-    shipOrder(state, order.id, 'Rafael')
-    expect(imp.stock).toBe(8)
+    moveSalesStage(state, proposal.id, 'Em planejamento', '', 'Comercial')
+    order.lines!.forEach((line, index) => { if (!line.isService) reservePlanningStock(state, `${order.id}#${index}`, line.quantity, 'PCP') })
+    const dispatch = packShipment(state, order.id, { carrier: 'Retirada pelo cliente' }, 'Rafael')
+    expect(dispatch.lines.map(line => line.itemId)).toEqual(['pa-a11-imp', 'cp-pelic'])
+    collectDispatch(state, dispatch.id, 'Rafael')
+    expect(imp.stock).toBe(impBefore - 2)
     expect(film.stock).toBe(filmBefore - 4)
   })
 
@@ -971,18 +1005,19 @@ describe('cadastro completo: camadas estendidas', () => {
     expect(state.items.some(item => item.catalog?.barcodes.some(entry => entry.code === code))).toBe(false)
     addBarcode(state, ext.id, { code, kind: 'EAN-13', unit: 'un', main: false }, 'Camila', 'Comercial')
     setMainBarcode(state, ext.id, code, 'Camila', 'Comercial')
-    expect(ext.catalog!.gtin).toBe(code)
+    expect(ext.draft!.catalog!.gtin).toBe(code)
+    expect(ext.catalog!.gtin).not.toBe(code)
+    openItemRevision(state, 'pa-a11-imp', 'Eduardo', 'Engenharia')
     expect(() => addBarcode(state, 'pa-a11-imp', { code, kind: 'EAN-13', unit: 'un', main: false }, 'Camila', 'Comercial')).toThrow(ext.code)
     expect(() => addBarcode(state, ext.id, { code: '123', kind: 'DUN-14', unit: 'cx10', main: false }, 'Camila', 'Comercial')).toThrow(/14 dígitos/)
     const imp = find(state, 'pa-a11-imp')
     expect(() => removeBarcode(state, imp.id, imp.catalog!.gtin, 'Camila', 'Comercial')).toThrow(/principal/)
   })
 
-  it('GTIN × NCM divergente vira pendência e trava a aprovação fiscal', () => {
+  it('GTIN × NCM divergente vira pendência', () => {
     const state = createSeedState()
     const lite = find(state, 'pa-lite-ipad')
     expect(itemFlags(state, lite)).toContain('GTIN × NCM divergente')
-    expect(approvalIssues(lite, 'fiscal').join(' ')).toMatch(/CCG/)
     expect(itemFlags(state, find(state, 'pa-a11-ext'))).not.toContain('GTIN × NCM divergente')
   })
 
@@ -1008,12 +1043,14 @@ describe('cadastro completo: camadas estendidas', () => {
     expect(classes).toContain('C')
     const top = [...abc.values()].sort((a, b) => b.value - a.value)[0]
     expect(top.cls).toBe('A')
-    const ext = find(state, 'pa-a11-ext')
-    expect(ext.catalog!.cClassTrib).toBe('000001')
+    const imp = find(state, 'pa-a11-imp')
+    expect(imp.catalog!.cClassTrib).not.toBe('000002')
     const start = addDays(today(), 3)
-    addReformEntry(state, ext.id, { cClassTrib: '000002', ibsReduction: 30, cbsReduction: 30, validFrom: start }, 'Patrícia', 'Financeiro')
+    openItemRevision(state, imp.id, 'Eduardo', 'Engenharia')
+    addReformEntry(state, imp.id, { cClassTrib: '000002', ibsReduction: 30, cbsReduction: 30, validFrom: start }, 'Patrícia', 'Financeiro')
+    publishProduct(state, imp.id, 'Eduardo', 'Engenharia')
     applyDueRevisions(state, start)
-    expect(ext.catalog!.cClassTrib).toBe('000002')
+    expect(imp.catalog!.cClassTrib).toBe('000002')
   })
 
   it('grade gera itens reais em criação, herdando o fiscal e sem repetir combinação', () => {
@@ -1022,17 +1059,16 @@ describe('cadastro completo: camadas estendidas', () => {
     expect(created).toHaveLength(1)
     const variant = created[0]
     expect(variant.code).toMatch(/^RF-\d{5}$/)
-    expect(variant.catalog).toMatchObject({ lifecycle: 'Em criação', ncm: '39269090', modelId: 'GR-1', attributes: { Cor: 'Laranja segurança' }, barcodes: [] })
+    expect(variant.catalog).toMatchObject({ lifecycle: 'Em criação ou revisão', ncm: '39269090', modelId: 'GR-1', attributes: { Cor: 'Laranja segurança' }, barcodes: [] })
     expect(() => generateVariants(state, 'GR-1', [{ Cor: 'Laranja segurança' }], 'Eduardo', 'Engenharia')).toThrow(/combinação/)
     expect(() => createModel(state, { templateId: 'pa-a11-imp', name: 'Outra', axes: [{ name: 'Cor', values: ['Preto'] }], templateAttributes: { Cor: 'Preto' } }, 'Eduardo', 'Engenharia')).toThrow(/grade/)
     expect(() => generateVariants(state, 'GR-1', [{ Cor: 'Azul petróleo' }], 'Camila', 'Comercial')).toThrow(/Engenharia/)
   })
 
-  it('vínculo de projeto exige atividade da EAP para a aprovação técnica; mídia e roteiro ficam auditados', () => {
+  it('vínculo de projeto aceita atividade da EAP; mídia e roteiro ficam auditados', () => {
     const state = createSeedState()
-    const item = createItem(state, { name: 'Case S10 protótipo', type: '04', unit: 'un', classId: state.itemClasses[0].id }, 'Eduardo', 'Engenharia')
+    const item = createItem(state, { name: 'Case S10 protótipo', type: '04', unit: 'un', classId: state.itemClasses[0].id, companyId: 'EMP-1' }, 'Eduardo', 'Engenharia')
     linkProject(state, item.id, { projectId: 'PRJ-26-014', note: 'Protótipo' }, 'Eduardo', 'Engenharia')
-    expect(approvalIssues(item, 'tecnica')).toContain('Vínculo de projeto sem atividade da EAP')
     linkProject(state, item.id, { projectId: 'PRJ-26-014', milestoneId: 'm2', note: 'Protótipo' }, 'Eduardo', 'Engenharia')
     expect(() => linkProject(state, item.id, { projectId: 'PRJ-26-014', milestoneId: 'm2', note: '' }, 'Eduardo', 'Engenharia')).toThrow(/existe/)
     expect(() => linkProject(state, item.id, { projectId: 'PRJ-26-014', milestoneId: 'm9', note: '' }, 'Eduardo', 'Engenharia')).toThrow(/EAP/)
@@ -1070,8 +1106,9 @@ describe('parceiros', () => {
   it('a vertical pertence ao cliente', () => {
     const state = createSeedState()
     expect(state.partners.find(entry => entry.id === 'c1')?.vertical).toBe('Mineração')
-    setPartnerVertical(state, 'c1', 'Energia', 'Camila')
-    expect(state.partners.find(entry => entry.id === 'c1')?.vertical).toBe('Energia')
+    setPartnerVertical(state, 'c1', 'Siderurgia', 'Camila')
+    expect(state.partners.find(entry => entry.id === 'c1')?.vertical).toBe('Siderurgia')
+    expect(() => setPartnerVertical(state, 'c1', 'Energia', 'Camila')).toThrow(/Vertical/)
     expect(() => setPartnerVertical(state, 'f1', 'Agro', 'Camila')).toThrow(/Cliente/)
   })
 
@@ -1117,7 +1154,7 @@ describe('parceiros', () => {
     expect(state.partners.find(entry => entry.id === 'p-norte')?.roleStatus.Fornecedor).toBe('Ativo')
     expect(() => createOpportunity(state, { partnerId: 'p-norte', title: 'Nova', ownerId: 'u12', value: 0, expectedClose: '2026-12-01', source: 'Site', nextAction: 'Ligar' }, 'Camila')).toThrow(/inativo/)
     const cold = createOpportunity(state, { partnerId: 'c1', title: 'Segue', ownerId: 'u12', value: 0, expectedClose: '2026-12-01', source: 'Site', nextAction: 'Ligar' }, 'Camila')
-    expect(cold.temperature).toBe('Frio')
+    expect(cold.temperature).toBe('Morno')
     const open = state.purchaseOrders.find(entry => entry.supplierId === 'f2' && entry.status !== 'Recebido' && entry.status !== 'Cancelado')
     inactivateRole(state, 'f2', 'Fornecedor', 'Troca de fonte', 'Marina')
     expect(open?.status).not.toBe('Cancelado')
@@ -1167,7 +1204,7 @@ describe('postos', () => {
 
   it('posto inativo sai das escolhas novas e a ordem que já está nele continua', () => {
     const state = createSeedState()
-    const item = createItem(state, { name: 'Case de prova', type: '04', unit: 'un', classId: state.itemClasses[0].id }, 'Eduardo', 'Engenharia')
+    const item = createItem(state, { name: 'Case de prova', type: '04', unit: 'un', classId: state.itemClasses[0].id, companyId: 'EMP-1' }, 'Eduardo', 'Engenharia')
     saveRoutingStep(state, item.id, { name: 'Montagem', resourceId: 'mont1', minutesPerUnit: 4, instructions: ['Fixar'] }, 'Eduardo', 'Engenharia')
     const step = item.routing![0]
     inactivateResource(state, 'mont1', 'PCP')
@@ -1185,17 +1222,18 @@ describe('postos', () => {
     expect(op.resourceId).toBe('inj1')
 
     const tooling = catalogOf(state.items.find(entry => entry.id === 'fe-m112')!).tooling!
+    openItemRevision(state, 'fe-m112', 'Eduardo', 'Engenharia')
     expect(() => saveTooling(state, 'fe-m112', { ...tooling, compatibleResourceIds: [...tooling.compatibleResourceIds, 'inj4'] }, 'Eduardo', 'Engenharia')).toThrow(/inativo/)
     inactivateResource(state, 'inj1', 'PCP')
     saveTooling(state, 'fe-m112', { ...tooling, shotWeightG: tooling.shotWeightG + 1 }, 'Eduardo', 'Engenharia')
-    expect(catalogOf(state.items.find(entry => entry.id === 'fe-m112')!).tooling!.compatibleResourceIds).toContain('inj1')
+    expect(catalogOf(state.items.find(entry => entry.id === 'fe-m112')!.draft!).tooling!.compatibleResourceIds).toContain('inj1')
   })
 })
 
 describe('serviços', () => {
   const proprio = {
     tenantId: TENANT, name: 'Calibração em campo', unit: 'visita' as const, place: 'Cliente' as const, executor: 'Própria' as const,
-    sellable: true, usableInServiceOrder: true, usableInRouting: false, cost: 40, price: 0, instruction: 'Primeira instrução', estimatedMinutes: 30,
+    sellable: true, usableInServiceOrder: true, usableInRouting: false, cost: 40, price: 0, instruction: 'Primeira instrução', standardSeconds: 1800,
   }
 
   it('recusa terceirizado sem datasheet e guarda a instrução antiga', () => {
@@ -1206,7 +1244,7 @@ describe('serviços', () => {
     expect(created.place).toBe('Cliente')
     expect(created.executor).toBe('Própria')
     expect(created.sellable).toBe(true)
-    expect(created.estimatedMinutes).toBe(30)
+    expect(created.standardSeconds).toBe(1800)
     expect(created).not.toHaveProperty('averageMinutes')
     updateService(state, created.id, { ...proprio, name: created.name, instruction: 'Primeira instrução' }, 'Eduardo')
     updateService(state, created.id, { ...proprio, name: created.name, instruction: 'Segunda instrução' }, 'Eduardo')

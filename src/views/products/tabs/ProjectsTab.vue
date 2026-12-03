@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, reactive } from 'vue'
-import { catalogOf } from '../../../domain/catalog'
 import { projectTrace } from '../../../domain/catalogExtensions'
 import { useErpStore } from '../../../stores/erp'
 import { useUiStore } from '../../../stores/ui'
@@ -17,7 +16,6 @@ const disabled = computed(() => readOnly(props.item, ui.role, 'projetos'))
 const open = computed(() => store.state.projects.filter(project => project.status !== 'Cancelado' && project.status !== 'Concluído'))
 const milestones = computed(() => store.state.projects.find(project => project.id === form.projectId)?.milestones ?? [])
 const trace = computed(() => projectTrace(store.state, props.item.id))
-const lifecycle = computed(() => catalogOf(props.item).lifecycle)
 
 function link() {
   if (store.linkProject(props.item.id, { projectId: form.projectId, milestoneId: form.milestoneId || undefined, note: form.note }) !== undefined) Object.assign(form, { milestoneId: '', note: '' })
@@ -61,5 +59,4 @@ function link() {
       <button class="button small" type="submit">Vincular</button>
     </fieldset>
   </form>
-  <p v-if="lifecycle === 'Em homologação'" class="cell-sub">Mudar vínculo com o produto em homologação zera a aprovação técnica.</p>
 </template>

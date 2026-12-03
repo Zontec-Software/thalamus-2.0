@@ -27,10 +27,10 @@ export function defaultEffortRules(tenantId: string, since: string): EffortRule[
   return [
     {
       id: id('carteira'), tenantId, profile: 'carteira', since, greenAt: DEFAULT_GREEN_AT,
-      coverageDays: { A1: 14, A2: 30, B: 42 },
+      coverageDays: { A: 14, B: 30, C: 42 },
       indicators: [
-        indicator('cobertura', 'Cobertura da carteira', 'Cada conta com contato dentro da cadência da sua classe: A1 em 14 dias, A2 em 30 e B em 42.', 1, 'percentual'),
-        indicator('reunioes', 'Reuniões ou visitas', 'Conta depois de registrar participantes e resultado.', 2),
+        indicator('cobertura', 'Cobertura da carteira', 'Cada conta com contato dentro da cadência da sua classe: A em 14 dias, B em 30 e C em 42.', 1, 'percentual'),
+        indicator('reunioes', 'Reuniões ou visitas', 'Conta depois de registrar o resultado.', 2),
         indicator('propostas', 'Propostas enviadas', 'Conta por versão enviada com item e valor.', 12),
         indicator('recompras', 'Recompras atrasadas tratadas', 'Contato e próximo passo em até 7 dias corridos da data combinada.', 1, 'percentual'),
       ],

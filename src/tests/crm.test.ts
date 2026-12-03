@@ -160,7 +160,8 @@ describe('duas trilhas', () => {
     const win = state.opportunities.find(entry => entry.id === 'OPP-26052')!
     expect(opportunityIsOpen(win)).toBe(false)
     const period = win.wonAt!.slice(0, 7)
-    const total = conquestsIn(state, ['tenant-roboflex'], period)
+    // Isola a oportunidade: o seed tem vitórias de Produtos em dias fixos do mês, e a data de "ago(3)" cai no mês anterior nos primeiros dias do mês.
+    const total = conquestsIn({ ...state, opportunities: [win] }, ['tenant-roboflex'], period)
     expect(total.mrr).toBeGreaterThanOrEqual(5400)
     expect(total.setup).toBeGreaterThanOrEqual(60000)
     expect(total.oneOff).toBe(0)
@@ -256,14 +257,18 @@ describe('atividade, anexos e registro pelo ChatGPT', () => {
     expect(addActivity(state, 'OPP-26044', { ...base, attachments: [file('ok.pptx'), file('audio.m4a')] }, 'Camila').attachments).toHaveLength(2)
   })
 
-  it('concluir com evidência exige resultado, data passada e participantes na reunião; a recompra pede o próximo passo', () => {
+  it('concluir com evidência exige resultado de 3 letras e data passada; participantes são opcionais; a recompra pede o próximo passo', () => {
     const state = createSeedState()
-    const meeting = addActivity(state, 'OPP-26044', { type: 'Reunião', text: 'Apresentação', at: `${addDays(today(), 1)}T09:00:00.000Z` }, 'Camila', 'u12')
+    expect(() => addActivity(state, 'OPP-26044', { type: 'Reunião', text: 'Sem pauta', at: `${addDays(today(), 1)}T09:00:00.000Z` }, 'Camila', 'u12')).toThrow(/pauta/)
+    const meeting = addActivity(state, 'OPP-26044', { type: 'Reunião', text: 'Apresentação', details: 'Apresentar a linha', at: `${addDays(today(), 1)}T09:00:00.000Z` }, 'Camila', 'u12')
     expect(() => completeActivity(state, 'OPP-26044', meeting.id, { occurredOn: today(), summary: '' }, 'Camila')).toThrow(/resultado/)
     expect(() => completeActivity(state, 'OPP-26044', meeting.id, { occurredOn: addDays(today(), 2), summary: 'ok', participants: 'Ana' }, 'Camila')).toThrow(/já aconteceu/)
-    expect(() => completeActivity(state, 'OPP-26044', meeting.id, { occurredOn: today(), summary: 'ok' }, 'Camila')).toThrow(/participantes/)
+    expect(() => completeActivity(state, 'OPP-26044', meeting.id, { occurredOn: today(), summary: 'ok 12' }, 'Camila')).toThrow(/3 letras/)
     completeActivity(state, 'OPP-26044', meeting.id, { occurredOn: today(), summary: 'Cliente gostou.', participants: 'Bianca Alves' }, 'Camila')
     expect(state.effortRecords.find(entry => entry.activityId === meeting.id)).toMatchObject({ kind: 'meeting', review: 'recorded' })
+    const other = addActivity(state, 'OPP-26044', { type: 'Reunião', text: 'Retorno', details: 'Revisar a proposta', at: `${addDays(today(), 1)}T09:00:00.000Z` }, 'Camila', 'u12')
+    completeActivity(state, 'OPP-26044', other.id, { occurredOn: today(), summary: 'Cliente pediu ajuste.' }, 'Camila')
+    expect(state.effortRecords.find(entry => entry.activityId === other.id)?.review).toBe('pending')
 
     const repurchase = state.opportunities.find(entry => entry.id === 'OPP-26040')!.activities.find(entry => entry.id === 'act-rec-1')!
     expect(() => completeActivity(state, 'OPP-26040', repurchase.id, { occurredOn: today(), summary: 'Cliente quer repetir.' }, 'Camila')).toThrow(/próximo passo/)
@@ -271,7 +276,7 @@ describe('atividade, anexos e registro pelo ChatGPT', () => {
 
   it('reunião marcada como feita sem participantes fica em conferência e reabrir retira a evidência', () => {
     const state = createSeedState()
-    const task = addActivity(state, 'OPP-26044', { type: 'Reunião', text: 'Sem lista', at: `${addDays(today(), 1)}T09:00:00.000Z` }, 'Camila', 'u12')
+    const task = addActivity(state, 'OPP-26044', { type: 'Reunião', text: 'Sem lista', details: 'Alinhar entrega', at: `${addDays(today(), 1)}T09:00:00.000Z` }, 'Camila', 'u12')
     toggleActivity(state, 'OPP-26044', task.id, 'Camila')
     expect(state.effortRecords.find(entry => entry.activityId === task.id)?.review).toBe('pending')
     toggleActivity(state, 'OPP-26044', task.id, 'Camila')
@@ -322,12 +327,13 @@ describe('faturamento e canais', () => {
   it('quem gravou a meta não a aprova, e gravar de novo zera a aprovação', () => {
     const state = createSeedState()
     const year = Number(today().slice(0, 4))
-    expect(billingForMonth(state, ['tenant-roboflex'], prevMonth()).goal).toBeCloseTo(630_000)
-    setSalesGoal(state, 'tenant-roboflex', year, 2_400_000, undefined, 'Lucas Lima')
-    expect(billingForMonth(state, ['tenant-roboflex'], prevMonth())).toMatchObject({ goal: null, ratio: null })
-    expect(() => approveSalesGoal(state, 'tenant-roboflex', year, 'Lucas Lima')).toThrow(/gravou/)
-    approveSalesGoal(state, 'tenant-roboflex', year, 'Marina Souza')
-    expect(billingForMonth(state, ['tenant-roboflex'], prevMonth()).goal).toBeCloseTo(200_000)
+    const roboflex = ['EMP-1']
+    expect(billingForMonth(state, ['tenant-roboflex'], prevMonth(), undefined, today(), roboflex).goal).toBeCloseTo(530_000)
+    setSalesGoal(state, 'tenant-roboflex', 'EMP-1', year, 2_400_000, undefined, 'Lucas Lima')
+    expect(billingForMonth(state, ['tenant-roboflex'], prevMonth(), undefined, today(), roboflex)).toMatchObject({ goal: null, ratio: null })
+    expect(() => approveSalesGoal(state, 'tenant-roboflex', 'EMP-1', year, 'Lucas Lima')).toThrow(/gravou/)
+    approveSalesGoal(state, 'tenant-roboflex', 'EMP-1', year, 'Marina Souza')
+    expect(billingForMonth(state, ['tenant-roboflex'], prevMonth(), undefined, today(), roboflex).goal).toBeCloseTo(200_000)
   })
 
   it('o atendimento do marketplace liga canal, cliente e pedido sem trocar o dono da conta', () => {

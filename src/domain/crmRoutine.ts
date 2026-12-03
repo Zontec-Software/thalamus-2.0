@@ -1,9 +1,9 @@
 import { currentOwnerOf, effortFromActivity } from './crmEffort'
 import type { ErpState } from './engine'
-import { DomainError, addDays, log, nextId, today } from './engine'
+import { DomainError, addDays, companyIdOf, log, nextId, now, today } from './engine'
 import { funnelOf, opportunityIsOpen, opportunityIsWon } from './enterprise'
 import type {
-  ActivityProvider, ActivityReference, ChannelCase, CommercialClass, CrmActivity, InvoiceUnit, Opportunity, SaleInvoice, SalesChannel, SalesGoal,
+  ActivityProvider, ActivityReference, ChannelCase, CommercialClass, CrmActivity, InvoiceUnit, LegacyImportIssueKind, Opportunity, SaleInvoice, SalesChannel, SalesGoal,
 } from '../types/domain'
 
 /* Faturamento por competência, carteira, canais e registro via ChatGPT (MCP).
@@ -41,19 +41,25 @@ export interface BillingMonth {
   excluded: { note: SaleInvoice; reason: ExclusionReason }[]
 }
 
+/** Notas do mês no recorte. Sem `companyIds`, todas as empresas; a nota sem empresa é da empresa padrão. */
+function notesOf(state: Pick<ErpState, 'saleInvoices' | 'companies'>, tenantIds: string[], month: string, ownerIds?: string[], companyIds?: string[]) {
+  return state.saleInvoices.filter(note => tenantIds.includes(note.tenantId) && note.issuedAt.startsWith(month)
+    && (!ownerIds || (!!note.ownerId && ownerIds.includes(note.ownerId)))
+    && (!companyIds || companyIds.includes(companyIdOf(state, note, note.tenantId))))
+}
+
 /**
  * Nota que sustenta o faturado: autorizada, conciliada, sem intercompany, uma vez por identidade fiscal
  * (empresa + chave) e emitida até a data de corte. Cancelada, devolvida e duplicada ficam de fora.
  */
-export function classifyInvoices(state: Pick<ErpState, 'saleInvoices'>, tenantIds: string[], month: string, asOf: string, ownerIds?: string[]) {
+export function classifyInvoices(state: Pick<ErpState, 'saleInvoices' | 'companies'>, tenantIds: string[], month: string, asOf: string, ownerIds?: string[], companyIds?: string[]) {
   const seen = new Set<string>()
   const eligible: SaleInvoice[] = []
   const excluded: BillingMonth['excluded'] = []
-  const notes = state.saleInvoices
-    .filter(note => tenantIds.includes(note.tenantId) && note.issuedAt.startsWith(month) && (!ownerIds || (!!note.ownerId && ownerIds.includes(note.ownerId))))
+  const notes = notesOf(state, tenantIds, month, ownerIds, companyIds)
     .sort((a, b) => a.issuedAt.localeCompare(b.issuedAt) || a.id.localeCompare(b.id))
   for (const note of notes) {
-    const identity = `${note.tenantId}:${note.fiscalKey}`
+    const identity = `${note.tenantId}:${companyIdOf(state, note, note.tenantId)}:${note.fiscalKey}`
     const reason: ExclusionReason | undefined = note.status === 'Cancelada' ? 'Cancelada' : note.status === 'Devolvida' ? 'Devolvida'
       : note.intercompany ? 'Intercompany' : !note.reconciled ? 'Sem conciliação' : note.issuedAt > asOf ? 'Após a data de corte' : seen.has(identity) ? 'Duplicada' : undefined
     if (reason) excluded.push({ note, reason })
@@ -65,17 +71,18 @@ export function classifyInvoices(state: Pick<ErpState, 'saleInvoices'>, tenantId
   return { eligible, excluded }
 }
 
-export function billingForMonth(state: ErpState, tenantIds: string[], month: string, ownerIds?: string[], on = today()): BillingMonth {
+/** Faturado e meta do mês. `companyIds` recorta por empresa; sem ele, todas as empresas ativas somadas. */
+export function billingForMonth(state: ErpState, tenantIds: string[], month: string, ownerIds?: string[], on = today(), companyIds?: string[]): BillingMonth {
   const year = Number(month.slice(0, 4))
   const monthIndex = Number(month.slice(5, 7)) - 1
-  const goals = state.salesGoals.filter(entry => tenantIds.includes(entry.tenantId) && entry.year === year)
+  const goals = state.salesGoals.filter(entry => tenantIds.includes(entry.tenantId) && entry.year === year && (!companyIds || companyIds.includes(entry.companyId)))
   const approved = goals.filter(entry => !!entry.approvedBy)
   const cutoffDay = Math.min(...approved.map(entry => entry.cutoffDay ?? 31), 31)
   const end = monthEnd(month)
   const cutoff = `${month}-${String(Math.min(cutoffDay, Number(end.slice(8, 10)))).padStart(2, '0')}`
   const asOf = cutoff < on ? cutoff : on
-  const { eligible, excluded } = classifyInvoices(state, tenantIds, month, asOf, ownerIds)
-  const everything = state.saleInvoices.filter(note => tenantIds.includes(note.tenantId) && note.issuedAt.startsWith(month) && (!ownerIds || (!!note.ownerId && ownerIds.includes(note.ownerId))))
+  const { eligible, excluded } = classifyInvoices(state, tenantIds, month, asOf, ownerIds, companyIds)
+  const everything = notesOf(state, tenantIds, month, ownerIds, companyIds)
   const reconciled = everything.filter(note => note.reconciled)
   const reconciliation: BillingMonth['reconciliation'] = !everything.length || !reconciled.length ? 'sem conciliação'
     : reconciled.length < everything.length ? 'parcial' : 'conciliado'
@@ -92,9 +99,10 @@ export function billingForMonth(state: ErpState, tenantIds: string[], month: str
 export interface Conquests { count: number; mrr: number; setup: number; oneOff: number }
 
 /** Conquista é o aceite, não a nota. Implantação, mensalidade e venda avulsa têm unidade própria. */
-export function conquestsIn(state: Pick<ErpState, 'opportunities'>, tenantIds: string[], period: string, ownerIds?: string[]): Conquests {
+export function conquestsIn(state: Pick<ErpState, 'opportunities' | 'companies'>, tenantIds: string[], period: string, ownerIds?: string[], companyIds?: string[]): Conquests {
   const won = state.opportunities.filter(entry => opportunityIsWon(entry) && !!entry.wonAt?.startsWith(period)
-    && (!entry.tenantId || tenantIds.includes(entry.tenantId)) && (!ownerIds || ownerIds.includes(entry.ownerId)))
+    && (!entry.tenantId || tenantIds.includes(entry.tenantId)) && (!ownerIds || ownerIds.includes(entry.ownerId))
+    && (!companyIds || companyIds.includes(companyIdOf(state, entry, entry.tenantId))))
   return won.reduce<Conquests>((total, entry) => {
     if (funnelOf(entry) === 'Soluções') return { ...total, count: total.count + 1, mrr: total.mrr + (entry.mrr ?? 0), setup: total.setup + entry.value }
     return { ...total, count: total.count + 1, oneOff: total.oneOff + entry.value }
@@ -103,7 +111,7 @@ export function conquestsIn(state: Pick<ErpState, 'opportunities'>, tenantIds: s
 
 /* ---------- Carteira e triagem ---------- */
 
-export const COMMERCIAL_CLASSES: CommercialClass[] = ['A1', 'A2', 'B', 'C1', 'C2', 'A classificar']
+export const COMMERCIAL_CLASSES: CommercialClass[] = ['A', 'B', 'C']
 
 /** Cliente ativo sem responsável vigente. A supervisão faz a triagem. */
 export function partnersWithoutOwner(state: Pick<ErpState, 'partners'>) {
@@ -133,6 +141,37 @@ export function setCommercialClass(state: ErpState, partnerId: string, commercia
   partner.commercialClass = commercialClass
   log(state, 'CRM', actor, `${partner.name}: classe comercial ${commercialClass}`, undefined, partner.id)
   return partner
+}
+
+/* ---------- Pendências da importação do CRM anterior ---------- */
+
+export const LEGACY_ISSUE_LABELS: Record<LegacyImportIssueKind, string> = {
+  owner_missing: 'O arquivo não trazia vendedor',
+  owner_unknown: 'O vendedor não existe no diretório',
+}
+
+/** Abertas: a oportunidade importada continua sem vendedor. Some quando ela ganha um, aqui ou na própria oportunidade. */
+export function openLegacyImportIssues(state: Pick<ErpState, 'legacyImportIssues' | 'opportunities'>, companyId?: string) {
+  return state.legacyImportIssues.filter(issue => {
+    if (issue.resolvedAt || (companyId && issue.companyId !== companyId)) return false
+    const opportunity = state.opportunities.find(entry => entry.id === issue.opportunityId)
+    return !!opportunity && !opportunity.ownerId
+  })
+}
+
+/** Atribui o vendedor à oportunidade importada e encerra a pendência. O vendedor precisa ter vínculo comercial. */
+export function assignLegacyIssueOwner(state: ErpState, issueId: string, ownerId: string, actor: string) {
+  const issue = state.legacyImportIssues.find(entry => entry.id === issueId)
+  if (!issue || issue.resolvedAt) throw new DomainError('Pendência não encontrada ou já resolvida')
+  const opportunity = state.opportunities.find(entry => entry.id === issue.opportunityId)
+  if (!opportunity) throw new DomainError('A oportunidade importada não existe mais')
+  if (!ownerId) throw new DomainError('Escolha o vendedor')
+  if (!state.sellerLinks.some(entry => entry.userId === ownerId)) throw new DomainError('O vendedor precisa ter vínculo comercial')
+  opportunity.ownerId = ownerId
+  issue.resolvedAt = now()
+  issue.resolvedBy = actor
+  log(state, 'CRM', actor, `${opportunity.title}: vendedor ${state.users.find(entry => entry.id === ownerId)?.name ?? ownerId} atribuído na pendência da importação (${issue.legacyId})`, undefined, opportunity.id)
+  return issue
 }
 
 /* ---------- Canais ---------- */

@@ -183,7 +183,7 @@ function addRisk() {
           <div><strong>{{ opportunity.id }} · {{ opportunity.title }}</strong><span>{{ fmtCurrency(opportunity.value) }}</span></div><StatusBadge :value="opportunity.stage" />
         </button>
         <button v-if="project.itemId" class="list-row" @click="ui.closeRecord(); router.push(`/produtos/item/${project.itemId}`)">
-          <div><strong>{{ store.itemLabel(project.itemId) }}</strong><span>{{ revision ? `Revisão ${revision.code} em rascunho: ${revision.checklist.filter(entry => entry.done).length}/${revision.checklist.length} itens do checklist` : `Revisão vigente ${store.item(project.itemId).revision ?? '—'}` }}</span></div><span class="link">Produto</span>
+          <div><strong>{{ store.itemLabel(project.itemId) }}</strong><span>{{ revision ? `Estrutura ${revision.code} em rascunho: entra em vigor na publicação do produto` : `Estrutura vigente ${store.item(project.itemId).revision ?? '—'}` }}</span></div><span class="link">Produto</span>
         </button>
       </template>
 

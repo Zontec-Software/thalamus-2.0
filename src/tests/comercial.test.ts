@@ -5,7 +5,7 @@ import { opportunityIsWon, proposalSalesStage } from '../domain/enterprise'
 
 const seedSent = () => {
   const state = createSeedState()
-  const proposal = state.proposals.find(entry => entry.id === 'PROP-26018')!
+  const proposal = state.proposals.find(entry => entry.id === 'PROP-26042-v2')!
   proposal.validUntil = '2099-12-31'
   return { state, proposal }
 }

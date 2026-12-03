@@ -1,4 +1,5 @@
 import { computed, reactive, watch } from 'vue'
+import { DEFAULT_TENANT, activeCompanies, companyIdOf } from '../../domain/engine'
 import { funnelOf, opportunityIsOpen, opportunityIsWon } from '../../domain/enterprise'
 import { useErpStore } from '../../stores/erp'
 import { useUiStore } from '../../stores/ui'
@@ -10,7 +11,7 @@ export const CRM_YEAR = 2026
 export const CRM_MONTH = '2026-10'
 
 /** Valores de partida. A lista em uso vem de Cadastros gerais (`useCrmLists`). */
-export const CRM_SOURCES = ['Indicação', 'Site', 'Prospecção', 'Cliente existente', 'Feira', 'Integrador', 'Mercado Livre', 'Outro']
+export const CRM_SOURCES = ['Site', 'Feira', 'Indicação', 'Prospecção']
 export { CLIENT_VERTICALS as CRM_VERTICALS } from '../../domain/partners'
 export const LOSS_REASONS = ['Preço', 'Prazo', 'Solução', 'Concorrente', 'Cancelamento', 'Outro']
 export const REFUSAL_REASONS = ['Preço', 'Prazo', 'Solução', 'Concorrente', 'Outro']
@@ -109,5 +110,18 @@ export function useCrmScope() {
     .filter(entry => !entry.platformMaster && (entry.role === 'Comercial' || entry.role === 'Supervisão comercial' || entry.role === 'Gestor' || entry.role === 'Admin') && (canTeam.value || entry.id === ui.sessionUserId))
     .map(entry => [entry.id, entry])).values()])
   const tenantName = (id?: string) => store.state.tenants.find(entry => entry.id === (id ?? ui.activeTenantId))?.tradeName ?? '—'
-  return { canTeam, owner, tenantIds, inScope, opportunities, proposals, sellers, tenantName }
+  return { canTeam, owner, tenantIds, inScope, opportunities, proposals, sellers, tenantName, ...useCompanies() }
+}
+
+/** Empresas do cadastro interno (Roboflex, Zontec...). A padrão vem primeiro. */
+export function useCompanies() {
+  const store = useErpStore()
+  const ui = useUiStore()
+  const tenant = () => ui.activeTenantId || DEFAULT_TENANT
+  const companies = computed(() => activeCompanies(store.state, tenant()))
+  const defaultCompanyId = computed(() => companies.value.find(entry => entry.isDefault)?.id ?? companies.value[0]?.id ?? '')
+  const companyName = (id?: string) => store.state.companies.find(entry => entry.id === id)?.tradeName ?? '—'
+  /** Empresa do registro: a dele ou, sem empresa, a padrão. */
+  const companyOfRecord = (record?: { companyId?: string }) => companyIdOf(store.state, record, tenant())
+  return { companies, defaultCompanyId, companyName, companyOfRecord }
 }

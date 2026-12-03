@@ -8,7 +8,6 @@ import { today } from '../../domain/engine'
 import { useErpStore } from '../../stores/erp'
 import { useUiStore } from '../../stores/ui'
 import ChangeDetail from './ChangeDetail.vue'
-import ChangeFormModal from './ChangeFormModal.vue'
 import FiscalMatrixPanel from './FiscalMatrixPanel.vue'
 import TablePager from './TablePager.vue'
 import { productActions, type ProductActionKind } from './actions'
@@ -19,7 +18,6 @@ const ui = useUiStore()
 const router = useRouter()
 const kind = ref<ProductActionKind | ''>('')
 const selectedChangeId = ref('')
-const creating = ref(false)
 const tool = ref<'' | 'matriz' | 'sped'>('')
 
 const actions = computed(() => productActions(store.state, store.can, ui.userName))
@@ -34,7 +32,11 @@ const selectedChange = computed(() => store.state.engineeringChanges.find(change
 const canFiscalTools = computed(() => store.can('produtos.fiscal.gerir'))
 const sped = computed(() => spedRegisters(store.state))
 
-function open(action: { productId?: string; changeId?: string; aba?: string }) {
+function open(action: { productId?: string; changeId?: string; papId?: string; aba?: string }) {
+  if (action.papId) {
+    router.push(`/revisoes/${action.papId}`)
+    return
+  }
   if (action.changeId) {
     selectedChangeId.value = action.changeId
     return
@@ -61,9 +63,9 @@ function downloadSped() {
     <div class="section-head">
       <div>
         <h2>Ações</h2>
-        <p>O que o seu perfil pode fazer agora: homologar, completar o cadastro, revisar estrutura, fiscal, mudança ou ciclo de vida.</p>
+        <p>O que o seu perfil pode fazer agora: completar e publicar cadastros, estrutura, fiscal, mudanças e pedidos de revisão.</p>
       </div>
-      <button v-if="store.can('produtos.manufatura.gerir')" class="button" @click="creating = true"><Plus :size="14" /> Solicitar mudança</button>
+      <RouterLink v-if="store.can('produtos.manufatura.gerir')" class="button" to="/revisoes?novo=1"><Plus :size="14" /> Novo pedido de revisão</RouterLink>
     </div>
     <table class="dense">
       <thead><tr><th>Ação</th><th>Tipo</th><th>Onde</th><th /></tr></thead>
@@ -99,5 +101,4 @@ function downloadSped() {
   <BaseModal :open="!!selectedChange" :title="selectedChange?.id ?? ''" width="min(980px, 94vw)" @close="selectedChangeId = ''">
     <ChangeDetail v-if="selectedChange" :change="selectedChange" />
   </BaseModal>
-  <ChangeFormModal :open="creating" @close="creating = false" @saved="id => selectedChangeId = id" />
 </template>

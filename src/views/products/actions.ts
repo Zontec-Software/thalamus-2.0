@@ -1,8 +1,8 @@
-import { APPROVAL_LABEL, approvalIssues, catalogOf, itemFlags, requiredApprovals } from '../../domain/catalog'
+import { catalogOf, itemFlags, publicationIssues } from '../../domain/catalog'
 import type { ErpState } from '../../domain/engine'
 import type { Item } from '../../types/domain'
 
-export type ProductActionKind = 'Homologar' | 'Completar' | 'Estrutura' | 'Fiscal' | 'Mudança' | 'Ciclo'
+export type ProductActionKind = 'Publicar' | 'Completar' | 'Estrutura' | 'Fiscal' | 'Mudança' | 'Pedido de revisão' | 'Ciclo'
 
 export interface ProductAction {
   id: string
@@ -11,6 +11,7 @@ export interface ProductAction {
   detail: string
   productId?: string
   changeId?: string
+  papId?: string
   aba?: string
 }
 
@@ -25,104 +26,62 @@ const FLAG_ACTION: Record<string, { feature: string; title: string; aba: string;
   'Sem preço': { feature: 'produtos.comercial.gerir', title: 'Informar o preço', aba: 'comercial', kind: 'Completar' },
   'Atributos pendentes': { feature: 'produtos.nucleo.gerir', title: 'Completar atributos obrigatórios', aba: 'nucleo', kind: 'Completar' },
   'Ferramental incompleto': { feature: 'produtos.ferramental.gerir', title: 'Completar o ferramental', aba: 'ferramental', kind: 'Completar' },
-  'Obsoleto com saldo': { feature: 'produtos.ciclo.gerir', title: 'Tratar saldo de produto obsoleto', aba: 'ciclo', kind: 'Ciclo' },
+  'Inativo com saldo': { feature: 'produtos.ciclo.gerir', title: 'Tratar saldo de produto inativo', aba: 'ciclo', kind: 'Ciclo' },
 }
 
 const closedChange = (stage: string) => stage === 'Implementada' || stage === 'Recusada'
-
-function push(list: ProductAction[], action: ProductAction) {
-  list.push(action)
-}
-
-function productDetail(item: Item) {
-  return `${item.code} · ${item.name}`
-}
+const productDetail = (item: Item) => `${item.code} · ${item.name}`
 
 /** Pendências do cadastro que o perfil atual pode resolver. Quem não tem a funcionalidade não vê a linha. */
 export function productActions(state: ErpState, can: (feature: string) => boolean, actorName: string): ProductAction[] {
+  void actorName
   const actions: ProductAction[] = []
   const live = state.items.filter(item => !catalogOf(item).deletedAt)
 
   for (const item of live) {
-    const catalog = catalogOf(item)
+    const working = item.draft ?? (catalogOf(item).lifecycle === 'Em criação ou revisão' ? item : undefined)
     const specific: ProductAction[] = []
-    for (const flag of itemFlags(state, item)) {
-      if (flag === 'Versão em rascunho') {
-        if (!can('produtos.manufatura.gerir') && !can('produtos.revisao.liberar')) continue
-        specific.push({
-          id: `${item.id}-revisao`,
-          kind: 'Estrutura',
-          title: can('produtos.revisao.liberar') && !can('produtos.manufatura.gerir') ? 'Liberar a versão em rascunho' : 'Concluir a versão em rascunho',
-          detail: productDetail(item),
-          productId: item.id,
-          aba: 'manufatura',
-        })
-        continue
-      }
+    for (const flag of itemFlags(state, working ?? item)) {
       const mapped = FLAG_ACTION[flag]
       if (!mapped || !can(mapped.feature)) continue
       specific.push({ id: `${item.id}-${flag}`, kind: mapped.kind, title: mapped.title, detail: productDetail(item), productId: item.id, aba: mapped.aba })
     }
-
-    if (catalog.lifecycle === 'Em criação' && can('produtos.nucleo.gerir') && !specific.length) {
-      specific.push({ id: `${item.id}-criacao`, kind: 'Completar', title: 'Concluir o cadastro', detail: productDetail(item), productId: item.id, aba: 'nucleo' })
-    }
-    if (catalog.lifecycle === 'Em homologação') {
-      for (const role of requiredApprovals(item).filter(entry => !catalog.approvals[entry])) {
-        if (!can(`produtos.homologar.${role}`)) continue
-        const issues = approvalIssues(item, role)
+    if (working && can('produtos.ciclo.gerir')) {
+      const origin = catalogOf(working).revisionOrigin
+      const issues = publicationIssues(state, working)
+      if (origin?.kind !== 'ECO') {
         specific.push({
-          id: `${item.id}-homologar-${role}`,
-          kind: 'Homologar',
-          title: issues.length ? `Completar homologação ${APPROVAL_LABEL[role].toLowerCase()}` : `Homologar ${APPROVAL_LABEL[role].toLowerCase()}`,
-          detail: issues.length ? `${productDetail(item)} · ${issues.join(' · ')}` : productDetail(item),
+          id: `${item.id}-publicar`,
+          kind: 'Publicar',
+          title: issues.length ? 'Completar para publicar' : item.draft ? 'Publicar a revisão' : 'Publicar o cadastro',
+          detail: issues.length ? `${productDetail(item)} · falta ${issues.join(', ')}` : productDetail(item),
           productId: item.id,
-          aba: role === 'fiscal' ? 'fiscal' : role === 'comercial' ? 'comercial' : role === 'pcp' ? 'manufatura' : 'ciclo',
+          aba: issues.length ? 'ciclo' : undefined,
         })
       }
+    } else if (working && !specific.length && can('produtos.nucleo.gerir')) {
+      specific.push({ id: `${item.id}-criacao`, kind: 'Completar', title: item.draft ? 'Completar a revisão' : 'Concluir o cadastro', detail: productDetail(item), productId: item.id, aba: 'nucleo' })
     }
-    for (const change of catalog.keyChanges.filter(entry => entry.status === 'Pendente')) {
-      if (!can('produtos.excecao_campo_chave.decidir') || change.requestedBy === actorName) continue
-      specific.push({
-        id: `${item.id}-excecao-${change.id}`,
-        kind: 'Homologar',
-        title: 'Decidir exceção de campo-chave',
-        detail: `${productDetail(item)} · ${change.field === 'ncm' ? 'NCM' : change.field === 'unit' ? 'Unidade' : change.field}: ${change.from || '—'} → ${change.to}`,
-        productId: item.id,
-        aba: 'ciclo',
-      })
-    }
-    if (catalog.lifecycle === 'Inativação pendente' && can('produtos.ciclo.gerir')) {
-      specific.push({ id: `${item.id}-inativar`, kind: 'Ciclo', title: 'Decidir a inativação', detail: productDetail(item), productId: item.id, aba: 'ciclo' })
-    }
-    if (catalog.lifecycle === 'Bloqueado' && can('produtos.ciclo.gerir')) {
-      specific.push({ id: `${item.id}-bloqueio`, kind: 'Ciclo', title: 'Revisar produto bloqueado', detail: productDetail(item), productId: item.id, aba: 'ciclo' })
-    }
-    if (catalog.fiscalSync?.status === 'Enviar ao Omie' && can('produtos.fiscal.gerir')) {
+    if (catalogOf(item).fiscalSync?.status === 'Enviar ao Omie' && can('produtos.fiscal.gerir')) {
       specific.push({ id: `${item.id}-enviar-fiscal`, kind: 'Fiscal', title: 'Enviar o fiscal ao Omie', detail: productDetail(item), productId: item.id, aba: 'fiscal' })
     }
     actions.push(...specific)
   }
 
   for (const change of state.engineeringChanges.filter(entry => !closedChange(entry.stage))) {
-    const canConduct = can('produtos.manufatura.gerir')
-    const canApprove = can('produtos.homologar.tecnica')
-    const canRelease = can('produtos.revisao.liberar')
     let title = ''
-    if ((change.stage === 'Solicitada' || change.stage === 'Em análise') && canConduct) title = 'Conduzir mudança de engenharia'
-    else if (change.stage === 'Em análise' && canApprove) title = 'Aprovar mudança de engenharia'
-    else if (change.stage === 'Aprovada' && (canConduct || canRelease)) title = 'Implementar mudança de engenharia'
+    if (change.stage === 'Solicitada' && can('produtos.manufatura.gerir')) title = 'Analisar mudança de engenharia'
+    else if (change.stage === 'Em análise' && can('produtos.ciclo.gerir')) title = 'Implementar e publicar a mudança'
+    else if (change.stage === 'Em análise' && can('produtos.manufatura.gerir')) title = 'Abrir as revisões da mudança'
     if (!title) continue
     const codes = change.itemIds.map(id => state.items.find(item => item.id === id)?.code).filter(Boolean).join(', ')
-    push(actions, {
-      id: change.id,
-      kind: 'Mudança',
-      title,
-      detail: `${change.id} · ${change.title}${codes ? ` · ${codes}` : ''}`,
-      changeId: change.id,
-      productId: change.itemIds[0],
-      aba: 'mudancas',
-    })
+    actions.push({ id: change.id, kind: 'Mudança', title, detail: `${change.id} · ${change.title}${codes ? ` · ${codes}` : ''}`, changeId: change.id, productId: change.itemIds[0], aba: 'mudancas' })
+  }
+
+  if (can('produtos.ciclo.gerir')) {
+    for (const pap of state.revisionRequests.filter(entry => entry.status === 'Em avaliação')) {
+      actions.push({ id: pap.id, kind: 'Pedido de revisão', title: 'Direcionar pedido de revisão', detail: `${pap.id} · ${pap.title} · ${pap.origin}`, papId: pap.id })
+    }
   }
 
   return actions.sort((a, b) => a.kind.localeCompare(b.kind, 'pt-BR') || a.title.localeCompare(b.title, 'pt-BR') || a.detail.localeCompare(b.detail, 'pt-BR'))

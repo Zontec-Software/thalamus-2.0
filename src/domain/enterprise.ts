@@ -1,10 +1,10 @@
-import { APPROVER, currentPrice, hasRouting, requiredApprovals } from './catalog'
-import { explodeKitLines } from './catalogExtensions'
+import { currentPrice, hasRouting, isKitVirtual } from './catalog'
+import { explodeKitLines, kitExplosion } from './catalogExtensions'
 import { hasFullAccess } from './access'
 import { currentOwnerOf, effortFromActivity, effortFromProposalSent, withdrawActivityEffort } from './crmEffort'
 import * as budgetDomain from './budget'
 import type { ErpState } from './engine'
-import { addBusinessDays, addDays, addSyncLog, applyDueRevisions, assertUsable, availableQty, consumeStock, DEFAULT_TENANT, DomainError, getItem, getOp, log, nextId, now, omieBlock, orderStage, receiveStock, salesOrderStatus, today } from './engine'
+import { activeCompanies, addBusinessDays, addDays, addSyncLog, applyDueRevisions, assertUsable, availableQty, companyIdOf, consumeStock, DEFAULT_TENANT, DomainError, getItem, getOp, log, nextId, now, omieBlock, orderStage, receiveStock, salesOrderStatus, today } from './engine'
 import { assertClientOpen, assertPurchaseAllowed, assertSupplierOpen } from './partners'
 import { fieldVisitService } from './services'
 import { assertResourceChoice } from './resources'
@@ -56,7 +56,7 @@ export function adjustBudget(state: ErpState, id: string, amount: number, reason
 /* ---------- Demandas ---------- */
 
 type DemandInput = Pick<Demand, 'kind' | 'itemId' | 'serviceId' | 'description' | 'quantity' | 'origin' | 'originId' | 'neededBy' | 'priority' | 'assigneeRole'>
-  & Partial<Pick<Demand, 'requester' | 'projectId' | 'notes' | 'estimatedCost' | 'budgetCategoryId' | 'budgetPeriod'>>
+  & Partial<Pick<Demand, 'requester' | 'projectId' | 'notes' | 'estimatedCost' | 'unitPrice' | 'budgetCategoryId' | 'budgetPeriod'>>
 
 export function createDemand(state: ErpState, input: DemandInput, actor: string) {
   if (!input.description.trim()) throw new DomainError('Descreva a necessidade')
@@ -392,7 +392,7 @@ export function solutionOptions(state: Pick<ErpState, 'registry'>, tenantId = DE
 }
 
 type OpportunityInput = Pick<Opportunity, 'partnerId' | 'title' | 'ownerId' | 'value' | 'expectedClose' | 'source' | 'nextAction'>
-  & Partial<Pick<Opportunity, 'contact' | 'segment' | 'itemIds' | 'quantity' | 'notes' | 'observation' | 'tenantId' | 'mrr' | 'temperature' | 'statusNote' | 'phone' | 'email' | 'dealType' | 'funnel' | 'solutionIds' | 'channel' | 'solution' | 'directProposal'>>
+  & Partial<Pick<Opportunity, 'contact' | 'segment' | 'itemIds' | 'quantity' | 'notes' | 'observation' | 'tenantId' | 'companyId' | 'mrr' | 'temperature' | 'statusNote' | 'phone' | 'email' | 'dealType' | 'funnel' | 'solutionIds' | 'channel' | 'solution' | 'directProposal'>>
 
 export function createOpportunity(state: ErpState, input: OpportunityInput, actor: string) {
   if (!input.title.trim()) throw new DomainError('Dê um título à oportunidade')
@@ -407,9 +407,12 @@ export function createOpportunity(state: ErpState, input: OpportunityInput, acto
     if (new Set(chosen).size !== chosen.length) throw new DomainError('A solução foi escolhida duas vezes')
   } else if (input.solutionIds?.length) throw new DomainError('Solução do catálogo é da trilha Soluções Zontec')
   const stage = stagesOf(funnel)[0]
+  const tenantId = input.tenantId ?? DEFAULT_TENANT
+  const companyId = input.companyId || companyIdOf(state, state.partners.find(entry => entry.id === input.partnerId), tenantId) || undefined
+  if (companyId && !state.companies.some(entry => entry.tenantId === tenantId && entry.id === companyId)) throw new DomainError('Empresa não cadastrada')
   const opportunity: Opportunity = {
-    id: `OPP-${String(state.counters.OPP = (state.counters.OPP ?? 26043) + 1)}`, stage, probability: STAGE_PROBABILITY[stage], temperature: 'Frio', mrr: 0,
-    dealType: funnel === 'Soluções' ? 'Recorrente' : 'Venda', activities: [], createdAt: now(), ...input, funnel,
+    id: `OPP-${String(state.counters.OPP = (state.counters.OPP ?? 26043) + 1)}`, stage, probability: STAGE_PROBABILITY[stage], temperature: 'Morno', mrr: 0,
+    dealType: funnel === 'Soluções' ? 'Recorrente' : 'Venda', activities: [], createdAt: now(), ...input, companyId, funnel,
   }
   state.opportunities.unshift(opportunity)
   log(state, 'CRM', actor, `Oportunidade criada${funnel === 'Soluções' ? ' na trilha Soluções Zontec' : ''}: ${opportunity.title} (${money(opportunity.value)})`, undefined, opportunity.id)
@@ -472,7 +475,7 @@ export function moveOpportunity(state: ErpState, id: string, stage: Opportunity[
   if (!opportunityIsOpen(opportunity)) throw new DomainError('Oportunidade já encerrada')
   if (stage === 'Ganho' || stage === 'Conquistado') throw new DomainError('A oportunidade é ganha ao aceitar uma proposta')
   if (stage === 'Implantação') throw new DomainError('A implantação começa depois do aceite, com responsável e marco')
-  if (stage === 'Perdido') throw new DomainError('Use "Marcar como perdida" e informe o motivo')
+  if (stage === 'Perdido') throw new DomainError('Use "Perder oportunidade" e informe o motivo')
   if (!stagesOf(funnelOf(opportunity)).includes(stage)) throw new DomainError(`${stage} não é fase da trilha ${FUNNEL_LABEL[funnelOf(opportunity)]}`)
   const blockers = stage === opportunity.stage ? [] : stageBlockers(opportunity, stage)
   if (blockers.length) throw new DomainError(`Para entrar em ${stage}, preencha no Discovery: ${blockers.join(', ')}`)
@@ -536,28 +539,38 @@ export function splitSalesGoal(amount: number) {
   return months
 }
 
-/** Meta da empresa, com os doze meses. Sem meses informados, o ano é rateado por igual. O grupo só soma. */
-export function setSalesGoal(state: ErpState, tenantId: string, year: number, amount: number, monthly: number[] | undefined, actor: string) {
+const companyName = (state: ErpState, tenantId: string, companyId: string) =>
+  state.companies.find(entry => entry.tenantId === tenantId && entry.id === companyId)?.tradeName ?? companyId
+
+function activeCompany(state: ErpState, tenantId: string, companyId: string) {
+  const company = activeCompanies(state, tenantId).find(entry => entry.id === companyId)
+  if (!company) throw new DomainError('Escolha uma empresa ativa do cadastro')
+  return company
+}
+
+/** Meta da empresa, com os doze meses. Sem meses informados, o ano é rateado por igual. "Todas as empresas" só soma. */
+export function setSalesGoal(state: ErpState, tenantId: string, companyId: string, year: number, amount: number, monthly: number[] | undefined, actor: string) {
+  activeCompany(state, tenantId, companyId)
   const months = monthly ?? splitSalesGoal(amount)
   if (months.length !== 12 || months.some(value => !(value >= 0) || !Number.isFinite(value))) throw new DomainError('Informe a meta dos doze meses')
   const total = months.reduce((sum, value) => sum + value, 0)
   if (!(total > 0)) throw new DomainError('Informe a meta anual')
-  const current = state.salesGoals.find(entry => entry.tenantId === tenantId && entry.year === year)
+  const current = state.salesGoals.find(entry => entry.tenantId === tenantId && entry.companyId === companyId && entry.year === year)
   if (current) Object.assign(current, { amount: total, monthlyAmounts: [...months], savedBy: actor, approvedBy: undefined, approvedAt: undefined })
-  else state.salesGoals.push({ tenantId, year, amount: total, monthlyAmounts: [...months], savedBy: actor })
-  log(state, 'CRM', actor, `Meta ${year} de ${tenantId}: ${money(total)} · aguarda aprovação da gestão`)
-  return state.salesGoals.find(entry => entry.tenantId === tenantId && entry.year === year)!
+  else state.salesGoals.push({ tenantId, companyId, year, amount: total, monthlyAmounts: [...months], savedBy: actor })
+  log(state, 'CRM', actor, `Meta ${year} da ${companyName(state, tenantId, companyId)}: ${money(total)} · aguarda aprovação da gestão`)
+  return state.salesGoals.find(entry => entry.tenantId === tenantId && entry.companyId === companyId && entry.year === year)!
 }
 
 /** A meta de trabalho só vale para o faturamento depois de aprovada por outra pessoa. */
-export function approveSalesGoal(state: ErpState, tenantId: string, year: number, actor: string) {
-  const goal = state.salesGoals.find(entry => entry.tenantId === tenantId && entry.year === year)
+export function approveSalesGoal(state: ErpState, tenantId: string, companyId: string, year: number, actor: string) {
+  const goal = state.salesGoals.find(entry => entry.tenantId === tenantId && entry.companyId === companyId && entry.year === year)
   if (!goal) throw new DomainError('Não há meta gravada para esta empresa e ano')
   if (goal.approvedBy) throw new DomainError('A meta já está aprovada')
   if (goal.savedBy && goal.savedBy === actor) throw new DomainError('Quem gravou a meta não a aprova')
   goal.approvedBy = actor
   goal.approvedAt = now()
-  log(state, 'CRM', actor, `Meta ${year} de ${tenantId} aprovada: ${money(goal.amount)}`)
+  log(state, 'CRM', actor, `Meta ${year} da ${companyName(state, tenantId, companyId)} aprovada: ${money(goal.amount)}`)
   return goal
 }
 
@@ -619,6 +632,7 @@ function meetingCalendar(state: ErpState, opportunity: Opportunity, actorUserId:
 export function addActivity(state: ErpState, id: string, input: NewActivityInput, actor: string, actorUserId = '') {
   const opportunity = find(state.opportunities, id, 'Oportunidade')
   if (!input.text.trim()) throw new DomainError(input.type === 'Reunião' ? 'Informe o título da reunião' : 'Descreva a atividade')
+  if (input.type === 'Reunião' && !input.details?.trim()) throw new DomainError('Informe a pauta da reunião')
   const at = input.at
   assertActivityFiles(input.attachments ?? [])
   const assignee = input.assigneeId ? state.users.find(user => user.id === input.assigneeId) : undefined
@@ -692,7 +706,7 @@ export function completeActivity(
   if (activity.done) throw new DomainError('A ação já está concluída')
   if (!input.summary.trim()) throw new DomainError('Registre o resultado para concluir')
   if (!input.occurredOn || input.occurredOn > today()) throw new DomainError('Informe uma data em que a ação já aconteceu')
-  if ((activity.type === 'Reunião' || activity.type === 'Visita') && !input.participants?.trim()) throw new DomainError('Informe os participantes')
+  if (input.summary.replace(/[^\p{L}]/gu, '').length < 3) throw new DomainError('Descreva a evidência com ao menos 3 letras')
   if (activity.type === 'Recompra' && !input.nextStep?.trim()) throw new DomainError('Informe o próximo passo da recompra')
   assertActivityFiles(input.attachments ?? [], activity.attachments?.length ?? 0)
   const extra = (input.attachments ?? []).map(file => storedFile(state, file, now()))
@@ -772,6 +786,16 @@ export function reopenWonOpportunity(state: ErpState, opportunityId: string, act
   return opportunity
 }
 
+/**
+ * A proposta leva o número da oportunidade: PROP-26042 para a OPP-26042. Uma nova proposta na mesma oportunidade
+ * é a versão seguinte do mesmo número, e a anterior fica cancelada como substituída.
+ */
+export function proposalNumbering(state: Pick<ErpState, 'proposals'>, opportunity: Pick<Opportunity, 'id'>) {
+  const rootId = `PROP-${opportunity.id.replace(/^OPP-/, '')}`
+  const versions = state.proposals.filter(entry => entry.opportunityId === opportunity.id || (entry.rootId ?? entry.id) === rootId).map(entry => entry.version ?? 1)
+  return { rootId, version: versions.length ? Math.max(...versions) + 1 : 1 }
+}
+
 export function createProposal(state: ErpState, opportunityId: string, actor: string) {
   const opportunity = find(state.opportunities, opportunityId, 'Oportunidade')
   if (!opportunityIsOpen(opportunity)) throw new DomainError('Oportunidade encerrada')
@@ -789,11 +813,17 @@ export function createProposal(state: ErpState, opportunityId: string, actor: st
       return { itemId, description: item.variant ? `${item.name} · ${item.variant}` : item.name, quantity, unitPrice: listPrice(item) }
     })
   const leadDays = solutions ? 30 : Math.max(14, ...lines.map(line => deliveryLead(state, getItem(state, line.itemId!))))
+  const { rootId, version } = proposalNumbering(state, opportunity)
   const proposal: Proposal = {
-    id: `PROP-${String(state.counters.PROP = (state.counters.PROP ?? 26019) + 1)}`, opportunityId, partnerId: opportunity.partnerId, lines,
+    id: version === 1 ? rootId : `${rootId}-v${version}`, rootId: version === 1 ? undefined : rootId, opportunityId, partnerId: opportunity.partnerId,
+    companyId: opportunity.companyId, lines,
     discount: 0, validUntil: addBusinessDays(today(), PROPOSAL_VALIDITY_BUSINESS_DAYS), suggestedDate: addDays(today(), leadDays + 7), status: 'Rascunho', createdAt: now(),
     fiscalScenario: fiscalScenarioOf(opportunity.channel),
-    paymentTerms: solutions ? 'Mensalidade contratual' : '28 dias', version: 1, createdBy: actor, mrr: solutions ? opportunity.mrr ?? 0 : undefined,
+    paymentTerms: solutions ? 'Mensalidade contratual' : '28 dias', version, createdBy: actor, mrr: solutions ? opportunity.mrr ?? 0 : undefined,
+  }
+  for (const previous of state.proposals.filter(entry => entry.opportunityId === opportunityId && entry.status !== 'Cancelada' && entry.status !== 'Aceita')) {
+    previous.status = 'Cancelada'
+    previous.cancelReason = `Substituída pela versão ${version}`
   }
   state.proposals.unshift(proposal)
   moveToProposalStage(opportunity)
@@ -861,13 +891,12 @@ export function fiscalScenarioOf(channel?: Opportunity['channel']): FiscalScenar
   return channel === 'Integrador' || channel === 'Revenda' ? '2 - Venda indireta' : '1 - Venda direta'
 }
 
-/** Proposta em andamento ou aceita, em qualquer etapa até o cancelamento. O pedido recebe a mudança. */
+/** Proposta em qualquer etapa até o cancelamento, inclusive recusada ou vencida. O pedido recebe a mudança. */
 function adjustableProposal(state: ErpState, id: string) {
   const proposal = find(state.proposals, id, 'Proposta')
-  if (proposalIsLive(proposal)) return { proposal, order: undefined }
   const order = proposal.salesOrderId ? state.salesOrders.find(entry => entry.id === proposal.salesOrderId) : undefined
-  if (proposal.status !== 'Aceita' || order?.cancelledAt) throw new DomainError('Proposta cancelada, recusada ou vencida não muda')
-  return { proposal, order }
+  if (proposal.status === 'Cancelada' || order?.cancelledAt) throw new DomainError('Proposta cancelada não muda')
+  return { proposal, order: proposal.status === 'Aceita' ? order : undefined }
 }
 
 /** Escolhe, para uma linha de produto, um dos padrões de personalização cadastrados no cliente. Vazio tira a personalização. O pedido recebe o nome do padrão. */
@@ -1023,24 +1052,40 @@ export function reviseProposal(state: ErpState, id: string, actor: string) {
     lines: previous.lines.map(line => ({ ...line })), validUntil: addBusinessDays(today(), PROPOSAL_VALIDITY_BUSINESS_DAYS),
     salesOrderId: undefined, rejectionReason: undefined, approvalRequestedBy: undefined, approvedBy: undefined, approvedAt: undefined, cancelReason: undefined,
   }
-  if (previous.status === 'Enviada') {
-    previous.status = 'Cancelada'
-    previous.cancelReason = `Substituída pela versão ${version}`
-  }
+  previous.status = 'Cancelada'
+  previous.cancelReason = `Substituída pela versão ${version}`
   state.proposals.unshift(proposal)
   log(state, 'Comercial', actor, `${proposal.id}: versão ${version} aberta a partir de ${previous.id}`, undefined, opportunity.id)
   return proposal
 }
 
-function ensureCustomer(state: ErpState, partnerId: string) {
+function ensureCustomer(state: ErpState, partnerId: string, companyId?: string) {
   const existing = state.customers.find(entry => entry.id === partnerId)
   if (existing) return existing
   const partner = find(state.partners, partnerId, 'Parceiro')
-  const sends = !omieBlock(state, 'Cliente')
+  const sends = !omieBlock(state, 'Cliente', DEFAULT_TENANT, companyId)
   const customer = { id: partner.id, name: partner.name, city: partner.city, omieCode: sends ? `CL-${String(state.counters.CL = (state.counters.CL ?? 1400) + 1)}` : '' }
   state.customers.push(customer)
-  addSyncLog(state, { entity: 'Cliente', reference: customer.omieCode || partner.name, direction: 'Thalamus → Omie', status: 'sincronizado', message: `${partner.name} cadastrado no Omie a partir do CRM` })
+  addSyncLog(state, { entity: 'Cliente', reference: customer.omieCode || partner.name, direction: 'Thalamus → Omie', status: 'sincronizado', message: `${partner.name} cadastrado no Omie a partir do CRM` }, DEFAULT_TENANT, companyId)
   return customer
+}
+
+function assertServiceActive(state: ErpState, serviceId: string) {
+  const service = state.services.find(entry => entry.id === serviceId)
+  if (!service || service.deletedAt || service.status !== 'Ativo') throw new DomainError(`O serviço ${service?.code ?? serviceId} não está ativo no banco de serviços`)
+}
+
+/**
+ * O que o pedido vai receber se a proposta for aceita agora: a mesma explosão do aceite, sem gravar.
+ * Só a trilha Produtos gera pedido; Soluções e Locação não explodem kit.
+ */
+export function proposalOrderPreview(state: ErpState, proposal: Proposal) {
+  const opportunity = state.opportunities.find(entry => entry.id === proposal.opportunityId)
+  const track: 'Produtos' | 'Soluções' | 'Locação' = opportunity && funnelOf(opportunity) === 'Soluções' ? 'Soluções' : opportunity?.dealType === 'Locação' ? 'Locação' : 'Produtos'
+  const productLines = proposal.lines.filter(line => line.itemId && state.items.some(item => item.id === line.itemId))
+  const hasKit = productLines.some(line => isKitVirtual(getItem(state, line.itemId!)))
+  const { lines, issues } = kitExplosion(state, productLines.map(line => ({ itemId: line.itemId!, quantity: line.quantity, unitPrice: line.unitPrice })))
+  return { track, hasKit, lines, issues }
 }
 
 function releasedRevision(state: ErpState, itemId: string) {
@@ -1059,8 +1104,11 @@ function acceptProposal(state: ErpState, proposal: Proposal, actor: string) {
   if (!productLines.length) throw new DomainError('A proposta precisa de ao menos um produto')
   for (const line of productLines) assertUsable(getItem(state, line.itemId!), 'venda')
   const orderLines = explodeKitLines(state, productLines.map(line => ({ itemId: line.itemId!, quantity: line.quantity, unitPrice: line.unitPrice })))
-  for (const line of orderLines) assertUsable(getItem(state, line.itemId), 'venda')
-  const customer = ensureCustomer(state, proposal.partnerId)
+  for (const line of orderLines) {
+    if (line.itemId) assertUsable(getItem(state, line.itemId), 'venda')
+    else if (line.serviceId) assertServiceActive(state, line.serviceId)
+  }
+  const customer = ensureCustomer(state, proposal.partnerId, proposal.companyId)
   proposal.status = 'Aceita'
   const opportunity = state.opportunities.find(entry => entry.id === proposal.opportunityId)
   const total = proposalTotal(proposal)
@@ -1070,13 +1118,14 @@ function acceptProposal(state: ErpState, proposal: Proposal, actor: string) {
     opportunity.value = Math.round(total)
     opportunity.wonAt = today()
   }
-  const first = orderLines.find(line => ['03', '04', '06'].includes(getItem(state, line.itemId).type)) ?? orderLines[0]
+  const products = orderLines.filter(line => line.itemId)
+  const first = products.find(line => ['03', '04', '06'].includes(getItem(state, line.itemId!).type)) ?? products[0]
   const orderId = `PV-2026-${String(state.counters.PV = (state.counters.PV ?? 1056) + 1)}`
   state.salesOrders.unshift({
-    id: orderId, customerId: customer.id, itemId: first.itemId, quantity: first.quantity,
-    lines: orderLines.map(line => ({ ...line, revision: releasedRevision(state, line.itemId) })),
+    id: orderId, customerId: customer.id, itemId: first?.itemId ?? productLines[0].itemId!, quantity: first?.quantity ?? productLines[0].quantity,
+    lines: orderLines.map(line => line.itemId ? { ...line, revision: releasedRevision(state, line.itemId) } : { ...line }),
     promisedDate: proposal.suggestedDate, priority: 'Normal', value: total, receivedAt: now(), planned: false,
-    origin: 'Thalamus', proposalId: proposal.id, opportunityId: proposal.opportunityId, paymentTerms: proposal.paymentTerms,
+    origin: 'Thalamus', proposalId: proposal.id, opportunityId: proposal.opportunityId, companyId: proposal.companyId ?? opportunity?.companyId, paymentTerms: proposal.paymentTerms,
     channel: proposal.channel ?? opportunity?.channel ?? 'Direto', accountOwnerId: accountOwnerOf(state, proposal.partnerId, opportunity),
     fiscalScenario: proposal.fiscalScenario ?? fiscalScenarioOf(opportunity?.channel),
     transport: proposal.transport ? { ...proposal.transport } : undefined,
@@ -1106,7 +1155,7 @@ function accountOwnerOf(state: ErpState, partnerId: string, opportunity?: Opport
 /** Solução Zontec aceita: não gera pedido. A oportunidade fica Conquistada e aguarda responsável e marco de implantação. */
 function acceptSolutionProposal(state: ErpState, proposal: Proposal, opportunity: Opportunity, actor: string) {
   if (!proposal.lines.length) throw new DomainError('A proposta precisa de ao menos uma linha')
-  ensureCustomer(state, proposal.partnerId)
+  ensureCustomer(state, proposal.partnerId, proposal.companyId)
   const setup = Math.round(proposalTotal(proposal))
   proposal.status = 'Aceita'
   Object.assign(opportunity, { stage: 'Conquistado', probability: 100, value: setup, mrr: proposal.mrr ?? opportunity.mrr ?? 0, wonAt: today() })
@@ -1122,7 +1171,7 @@ function acceptRentalProposal(state: ErpState, proposal: Proposal, opportunity: 
     partnerId: proposal.partnerId, opportunityId: opportunity.id, startsOn: proposal.suggestedDate, endsOn: addDays(proposal.suggestedDate, 365),
     amount: total, paymentTerms: proposal.paymentTerms, note: `Origem: ${proposal.id}`,
   }, actor)
-  ensureCustomer(state, proposal.partnerId)
+  ensureCustomer(state, proposal.partnerId, proposal.companyId)
   proposal.status = 'Aceita'
   proposal.rentalContractId = contract.id
   Object.assign(opportunity, { stage: 'Ganho', probability: 100, value: total, wonAt: today() })
@@ -1158,6 +1207,31 @@ export function proposalSalesStage(state: ErpState, proposal: Proposal): SalesSt
   if (proposal.salesStage) return proposal.salesStage
   if (order) return orderSalesStage(state, order)
   return proposal.status === 'Aceita' ? 'Aprovada' : proposal.status
+}
+
+/**
+ * Avanço automático da etapa pela Operação (planejamento, expedição, nota do Omie). Só anda para a frente,
+ * só dentro do funil e grava no histórico da proposta. Devolve true quando mudou.
+ */
+export function advanceProposalStage(state: ErpState, proposalId: string | undefined, target: SalesStage, actor: string, reason: string): boolean {
+  const proposal = proposalId ? state.proposals.find(entry => entry.id === proposalId) : undefined
+  if (!proposal) return false
+  const current = proposalSalesStage(state, proposal)
+  const from = SALES_PIPELINE.indexOf(current)
+  const to = SALES_PIPELINE.indexOf(target)
+  if (from < 0 || to <= from) return false
+  proposal.salesStage = target as Proposal['salesStage']
+  log(state, 'Comercial', actor, `Etapa ${target}: ${reason}`, proposal.salesOrderId, proposal.id)
+  return true
+}
+
+/** Volta automática quando a Operação desfaz o que tinha avançado a etapa (OP cancelada). Só sai da etapa indicada. */
+export function revertProposalStage(state: ErpState, proposalId: string | undefined, from: SalesStage, to: SalesStage, actor: string, reason: string): boolean {
+  const proposal = proposalId ? state.proposals.find(entry => entry.id === proposalId) : undefined
+  if (!proposal || proposalSalesStage(state, proposal) !== from || !proposal.salesStage) return false
+  proposal.salesStage = to as Proposal['salesStage']
+  log(state, 'Comercial', actor, `Voltou de ${from} para ${to}: ${reason}`, proposal.salesOrderId, proposal.id)
+  return true
 }
 
 export interface SalesDocument {
@@ -1206,11 +1280,16 @@ export function salesDocuments(state: ErpState): SalesDocument[] {
 export function confirmSalesOrder(state: ErpState, id: string, actor: string) {
   const order = find(state.salesOrders, id, 'Pedido')
   if (salesOrderStatus(state, order) !== 'Aguardando análise') throw new DomainError('O pedido não está aguardando análise')
-  for (const line of order.lines ?? []) assertUsable(getItem(state, line.itemId), 'venda')
+  for (const line of order.lines ?? []) {
+    if (line.itemId) assertUsable(getItem(state, line.itemId), 'venda')
+    else if (line.serviceId) assertServiceActive(state, line.serviceId)
+  }
   order.confirmedAt = now()
   order.confirmedBy = actor
-  if (!omieBlock(state, 'Pedido de venda')) order.omieId ??= `OM-${String(state.counters.OM = (state.counters.OM ?? 98510) + 1)}`
-  addSyncLog(state, { entity: 'Pedido de venda', reference: order.id, direction: 'Thalamus → Omie', status: 'sincronizado', message: `Pedido confirmado enviado ao Omie${order.omieId ? ` como ${order.omieId}` : ''}` })
+  if (!omieBlock(state, 'Pedido de venda', DEFAULT_TENANT, order.companyId)) order.omieId ??= `OM-${String(state.counters.OM = (state.counters.OM ?? 98510) + 1)}`
+  const services = (order.lines ?? []).filter(line => line.isService).length
+  const serviceNote = services ? `; ${services} linha(s) de serviço seguem como serviço (a NFS-e é emitida no Omie)` : ''
+  addSyncLog(state, { entity: 'Pedido de venda', reference: order.id, direction: 'Thalamus → Omie', status: 'sincronizado', message: `Pedido confirmado enviado ao Omie${order.omieId ? ` como ${order.omieId}` : ''}${serviceNote}` }, DEFAULT_TENANT, order.companyId)
   log(state, 'Comercial', actor, `${order.id} confirmado para atendimento`, order.id)
   return order
 }
@@ -1519,12 +1598,13 @@ export function updateAsset(state: ErpState, id: string, patch: Partial<Omit<Ass
 
 /* ---------- Engenharia ---------- */
 
-/** Libera a versão: a anterior ganha fim de vigência e fica guardada; OPs novas passam a usar esta. */
+/**
+ * Libera a versão de estrutura e roteiro junto com a publicação do produto: a anterior ganha fim de vigência
+ * e fica guardada; OPs novas passam a usar esta. Quem publica é quem tem a permissão; não há segundo aprovador.
+ */
 export function releaseRevision(state: ErpState, revisionId: string, actor: string, validFrom = today()) {
   const revision = find(state.productRevisions, revisionId, 'Revisão')
   if (revision.status !== 'Rascunho') throw new DomainError('Só uma versão em rascunho pode ser liberada')
-  if (revision.createdBy && revision.createdBy === actor) throw new DomainError('Quem elaborou a revisão não aprova: a liberação é de outra pessoa')
-  if (revision.checklist.some(entry => !entry.done)) throw new DomainError('Complete o checklist antes de liberar')
   if (revision.lines && !revision.lines.length) throw new DomainError('A versão precisa ter ao menos um componente')
   const owner = state.items.find(entry => entry.id === revision.itemId)
   if (revision.routing && !revision.routing.length && owner && hasRouting(owner) && owner.type === '04') throw new DomainError('A versão precisa de ao menos uma operação no roteiro')
@@ -1550,88 +1630,140 @@ export function releaseRevision(state: ErpState, revisionId: string, actor: stri
   return revision
 }
 
-/** Rejeição é decisão registrada: a revisão sai de circulação e a vigente continua valendo. */
-export function rejectRevision(state: ErpState, revisionId: string, reason: string, actor: string) {
-  const revision = find(state.productRevisions, revisionId, 'Revisão')
-  if (revision.status !== 'Rascunho') throw new DomainError('Só uma versão em rascunho pode ser rejeitada')
-  if (!reason.trim()) throw new DomainError('Informe o motivo da rejeição')
-  if (revision.createdBy && revision.createdBy === actor) throw new DomainError('Quem elaborou a revisão não decide sobre ela. Descarte o rascunho se quiser desistir')
-  revision.status = 'Rejeitada'
-  revision.rejectedAt = now()
-  revision.rejectedBy = actor
-  revision.rejectionReason = reason.trim()
-  const item = getItem(state, revision.itemId)
-  item.catalog?.audit.unshift({ at: now(), actor, text: `Revisão ${revision.code} rejeitada: ${reason.trim()}`, version: item.catalog.version, field: 'Estrutura', from: `Versão ${revision.code} em rascunho`, to: 'Rejeitada' })
-  log(state, 'Engenharia', actor, `${item.code}: revisão ${revision.code} rejeitada (${reason.trim()})`, undefined, item.id)
-  return revision
-}
-
 /* ---------- Tarefas ---------- */
 
-export interface DerivedTask { id: string; title: string; detail: string; to: string; record?: { kind: string; id: string } }
+/**
+ * Tarefa de uma área, derivada do estado. `type` é o tipo da coluna Tipo de Minhas tarefas; `responsible` é a pessoa
+ * ou o setor que faz; `source` é o código do registro de origem e `entity`, o cliente ou a entidade ligada a ele.
+ */
+export interface DerivedTask {
+  id: string
+  title: string
+  detail: string
+  to: string
+  record?: { kind: string; id: string }
+  type: string
+  responsible: string
+  source: string
+  entity: string
+  due?: string
+  /** Ação que se resolve na própria Minhas tarefas. */
+  action?: 'ciente'
+}
 
+/**
+ * Tarefas de outras áreas para o perfil (Admin e Gestor veem todas). As ações do CRM não entram aqui:
+ * Minhas tarefas lê as ações das oportunidades por `taskRows`, com evidência e situação.
+ */
 export function tasksForRole(state: ErpState, role: Role, userId = '') {
   const tasks: DerivedTask[] = []
   const is = (...roles: Role[]) => hasFullAccess(role) || roles.includes(role)
+  const partnerName = (id: string) => state.partners.find(entry => entry.id === id)?.name ?? state.customers.find(entry => entry.id === id)?.name ?? id
+  const itemName = (id: string) => state.items.find(entry => entry.id === id)?.name ?? id
+  const userName = (id?: string) => state.users.find(entry => entry.id === id)?.name ?? '—'
+  const push = (task: DerivedTask) => tasks.push(task)
   if (is('Comercial')) {
-    for (const entry of state.opportunities.filter(item => opportunityIsOpen(item))) {
-      tasks.push({ id: entry.id, title: entry.nextAction, detail: `${entry.title} · ${entry.stage}`, to: `/crm/oportunidade/${entry.id}` })
-    }
     for (const entry of state.proposals.filter(item => item.status === 'Enviada' && item.validUntil <= addDays(today(), 3))) {
-      tasks.push({ id: entry.id, title: `${entry.id} vence em breve`, detail: 'Cobrar retorno do cliente', to: `/crm/oportunidade/${entry.opportunityId}`, record: { kind: 'proposal', id: entry.id } })
+      push({ id: entry.id, title: `${entry.rootId ?? entry.id} vence em breve: cobrar retorno do cliente`, detail: 'Cobrar retorno do cliente', to: `/pedidos/proposta/${entry.id}`, record: { kind: 'proposal', id: entry.id }, type: 'Proposta', responsible: 'Comercial', source: entry.rootId ?? entry.id, entity: partnerName(entry.partnerId), due: entry.validUntil })
     }
     for (const entry of state.salesOrders.filter(item => salesOrderStatus(state, item) === 'Aguardando análise')) {
-      tasks.push({ id: `${entry.id}-analise`, title: `Confirmar ${entry.id}`, detail: 'Pedido do Thalamus aguardando análise técnica e comercial', to: '/pedidos' })
+      push({ id: `${entry.id}-analise`, title: `Confirmar ${entry.id}`, detail: 'Pedido do Thalamus aguardando análise técnica e comercial', to: '/pedidos', type: 'Pedido', responsible: 'Comercial', source: entry.id, entity: partnerName(entry.customerId), due: entry.promisedDate })
     }
   }
   if (hasFullAccess(role)) {
     for (const entry of state.proposals.filter(item => item.status === 'Em aprovação')) {
-      tasks.push({ id: `${entry.id}-desconto`, title: `Aprovar desconto de ${entry.id}`, detail: `${entry.discount}% pedido por ${entry.approvalRequestedBy ?? '—'}`, to: `/crm/oportunidade/${entry.opportunityId}`, record: { kind: 'proposal', id: entry.id } })
+      push({ id: `${entry.id}-desconto`, title: `Aprovar desconto de ${entry.discount}%`, detail: `${entry.discount}% pedido por ${entry.approvalRequestedBy ?? '—'}`, to: `/crm/oportunidade/${entry.opportunityId}`, record: { kind: 'proposal', id: entry.id }, type: 'Aprovação', responsible: 'Gestão', source: entry.rootId ?? entry.id, entity: partnerName(entry.partnerId) })
+    }
+    for (const entry of state.projectRequests.filter(item => item.status === 'Em análise')) {
+      const opportunity = state.opportunities.find(item => item.id === entry.opportunityId)
+      push({ id: entry.id, title: `Avaliar projeto: ${entry.title}`, detail: `Pedido por ${entry.requestedBy} em ${entry.opportunityId}`, to: '/projetos', type: 'Aprovação', responsible: 'Gestão', source: entry.id, entity: opportunity ? partnerName(opportunity.partnerId) : entry.opportunityId, due: entry.deadline })
+    }
+  }
+  if (is('PCP')) {
+    for (const order of state.salesOrders.filter(entry => !entry.cancelledAt && orderStage(state, entry) === 'Entrada' && salesOrderStatus(state, entry) !== 'Aguardando análise')) {
+      push({ id: `plan-${order.id}`, title: `Planejar ${order.id}`, detail: `${order.quantity} ${itemName(order.itemId)}`, to: '/planejamento', type: 'Planejamento', responsible: 'PCP', source: order.id, entity: partnerName(order.customerId), due: order.promisedDate })
     }
   }
   if (is('Compras')) {
-    for (const entry of state.demands.filter(item => item.status === 'Aberta' && item.assigneeRole === 'Compras')) tasks.push({ id: entry.id, title: `Atender ${entry.id}`, detail: entry.description, to: '/demandas', record: { kind: 'demand', id: entry.id } })
-    for (const entry of state.purchaseOrders.filter(item => item.status === 'Aguardando aprovação')) tasks.push({ id: entry.id, title: `Aprovar ${entry.id}`, detail: 'Pedido aguardando alçada', to: '/compras', record: { kind: 'purchase', id: entry.id } })
-    for (const entry of state.receipts.filter(item => item.status === 'Bloqueado')) tasks.push({ id: entry.id, title: `Decidir ${entry.id} bloqueado`, detail: `${entry.check}: ${entry.received - entry.accepted} ${getItem(state, entry.itemId).unit} de ${getItem(state, entry.itemId).name} · ${entry.purchaseOrderId}`, to: '/recebimento' })
-  }
-  if (is('Almoxarifado')) {
-    for (const entry of state.demands.filter(item => item.status === 'Aberta' && item.assigneeRole === 'Almoxarifado')) tasks.push({ id: entry.id, title: `Separar ${entry.id}`, detail: entry.description, to: '/demandas', record: { kind: 'demand', id: entry.id } })
-    for (const entry of state.purchaseOrders.filter(item => (item.status === 'Aprovado' || item.status === 'Recebido parcial') && openToReceive(state, item) > 0)) tasks.push({ id: `${entry.id}-rec`, title: `Receber ${entry.id}`, detail: `${openToReceive(state, entry)} ${getItem(state, entry.itemId).unit} de ${getItem(state, entry.itemId).name}`, to: '/recebimento' })
-  }
-  if (is('Assistência')) {
-    for (const entry of state.technicalServiceOrders.filter(item => !['Concluída', 'Cancelada'].includes(item.status))) tasks.push({ id: entry.id, title: `${entry.id} · ${entry.status}`, detail: entry.description, to: '/assistencia', record: { kind: 'technical', id: entry.id } })
-  }
-  if (is('Engenharia')) {
-    for (const entry of state.productRevisions.filter(item => item.status === 'Rascunho')) tasks.push({ id: entry.id, title: `Decidir revisão ${entry.code}`, detail: `${getItem(state, entry.itemId).name} · elaborada por ${entry.createdBy ?? '—'}`, to: '/revisoes' })
-  }
-  const approvalRoles = APPROVER[role] ?? []
-  for (const item of state.items.filter(entry => entry.catalog?.lifecycle === 'Em homologação' && !entry.catalog.deletedAt)) {
-    for (const approval of approvalRoles) {
-      if (requiredApprovals(item).includes(approval) && !item.catalog!.approvals[approval]) {
-        tasks.push({ id: `${item.id}-${approval}`, title: `Homologar ${item.code}`, detail: `${item.name} · aprovação ${approval === 'pcp' ? 'de PCP' : approval === 'tecnica' ? 'técnica' : approval}`, to: `/produtos/item/${item.id}` })
-      }
+    for (const entry of state.demands.filter(item => item.status === 'Aberta' && item.assigneeRole === 'Compras')) push({ id: entry.id, title: `Atender ${entry.description}`, detail: entry.description, to: '/demandas', record: { kind: 'demand', id: entry.id }, type: 'Compra', responsible: 'Compras', source: entry.id, entity: entry.originId ?? entry.origin, due: entry.neededBy })
+    for (const entry of state.purchaseOrders.filter(item => item.status === 'Aguardando aprovação')) push({ id: entry.id, title: `Aprovar ${entry.id}`, detail: 'Pedido aguardando alçada', to: '/compras', record: { kind: 'purchase', id: entry.id }, type: 'Aprovação', responsible: 'Gestão', source: entry.id, entity: partnerName(entry.supplierId), due: entry.promisedDate })
+    for (const entry of state.receipts.filter(item => item.status === 'Bloqueado')) push({ id: entry.id, title: `Decidir recebimento bloqueado`, detail: `${entry.check}: ${entry.received - entry.accepted} ${getItem(state, entry.itemId).unit} de ${getItem(state, entry.itemId).name} · ${entry.purchaseOrderId}`, to: '/recebimento', type: 'Recebimento', responsible: 'Compras', source: entry.id, entity: partnerName(entry.supplierId) })
+    for (const req of state.requisitions.filter(entry => entry.status === 'Solicitada' || entry.status === 'Aprovada')) {
+      push({ id: req.id, title: req.status === 'Solicitada' ? `Cotar ${itemName(req.itemId)}` : `Emitir o pedido de ${itemName(req.itemId)} no Omie`, detail: req.origin, to: '/compras', type: 'Compra', responsible: 'Compras', source: req.id, entity: req.origin, due: req.neededBy })
     }
   }
   if (hasFullAccess(role)) {
-    for (const item of state.items.filter(entry => entry.catalog?.keyChanges.some(change => change.status === 'Pendente'))) {
-      tasks.push({ id: `${item.id}-key`, title: `Exceção em campo-chave de ${item.code}`, detail: item.name, to: `/produtos/item/${item.id}` })
+    for (const req of state.requisitions.filter(entry => entry.status === 'Em cotação')) push({ id: `${req.id}-aprovar`, title: `Aprovar a compra de ${itemName(req.itemId)}`, detail: req.origin, to: '/compras', type: 'Aprovação', responsible: 'Gestão', source: req.id, entity: req.supplier || req.origin, due: req.neededBy })
+  }
+  if (is('Almoxarifado')) {
+    for (const entry of state.demands.filter(item => item.status === 'Aberta' && item.assigneeRole === 'Almoxarifado')) push({ id: entry.id, title: `Separar ${entry.description}`, detail: entry.description, to: '/demandas', record: { kind: 'demand', id: entry.id }, type: 'Separação', responsible: 'Almoxarifado', source: entry.id, entity: entry.originId ?? entry.origin, due: entry.neededBy })
+    for (const entry of state.purchaseOrders.filter(item => (item.status === 'Aprovado' || item.status === 'Recebido parcial') && openToReceive(state, item) > 0)) push({ id: `${entry.id}-rec`, title: `Receber ${openToReceive(state, entry)} ${getItem(state, entry.itemId).unit} de ${getItem(state, entry.itemId).name}`, detail: entry.id, to: '/recebimento', type: 'Recebimento', responsible: 'Almoxarifado', source: entry.id, entity: partnerName(entry.supplierId), due: entry.promisedDate })
+    for (const op of state.productionOrders.filter(entry => entry.status === 'Planejada')) push({ id: `pick-${op.id}`, title: `Separar o kit de ${itemName(op.itemId)}`, detail: `${op.quantity} un.`, to: '/estoque', type: 'Separação', responsible: 'Almoxarifado', source: op.id, entity: op.salesOrderId ?? '—', due: op.dueDate })
+  }
+  if (is('Líder de produção')) {
+    for (const alert of state.alerts.filter(entry => !entry.resolved)) push({ id: alert.id, title: alert.message, detail: alert.operator, to: '/injecao', type: 'Produção', responsible: 'Líder de produção', source: alert.id, entity: state.resources.find(entry => entry.id === alert.resourceId)?.name ?? alert.resourceId, due: alert.at?.slice(0, 10) })
+    for (const op of state.productionOrders) {
+      const paused = op.operations.find(operation => operation.status === 'Pausada')
+      if (paused) push({ id: `pause-${op.id}`, title: `Operação parada: ${paused.pauseReason}`, detail: paused.name, to: '/injecao', type: 'Produção', responsible: 'Líder de produção', source: op.id, entity: itemName(op.itemId), due: today() })
+    }
+  }
+  if (is('Qualidade')) {
+    const initialDone = (opId: string) => state.inspections.some(entry => entry.opId === opId && entry.stage === 'Inicial' && entry.decision !== 'Reprovada')
+    for (const op of state.productionOrders.filter(entry => entry.kind === 'Montagem' && entry.status === 'Em produção' && !initialDone(entry.id))) push({ id: `insp-ini-${op.id}`, title: `Inspeção inicial de ${itemName(op.itemId)}`, detail: `${op.quantity} un.`, to: '/qualidade', type: 'Qualidade', responsible: 'Qualidade', source: op.id, entity: op.salesOrderId || 'Produção para estoque', due: today() })
+    for (const op of state.productionOrders.filter(entry => entry.status === 'Inspeção')) push({ id: `insp-${op.id}`, title: `Inspeção final de ${itemName(op.itemId)}`, detail: `${op.quantity} un.`, to: '/qualidade', type: 'Qualidade', responsible: 'Qualidade', source: op.id, entity: op.salesOrderId || 'Produção para estoque', due: today() })
+    for (const nc of state.nonConformities.filter(entry => entry.status === 'Aberta')) push({ id: nc.id, title: `Analisar ${nc.reason}`, detail: `${nc.quantity} un.`, to: '/qualidade', type: 'Qualidade', responsible: 'Qualidade', source: nc.id, entity: nc.opId })
+  }
+  if (is('Expedição')) {
+    for (const dispatch of state.dispatches.filter(entry => !entry.collectedAt)) {
+      push({ id: `coleta-${dispatch.id}`, title: 'Registrar coleta', detail: `${dispatch.id} · ${dispatch.carrier}`, to: '/expedicao', type: 'Expedição', responsible: 'Expedição', source: dispatch.salesOrderId, entity: partnerName(dispatch.partnerId), due: dispatch.collectionForecast })
+    }
+    for (const order of state.salesOrders.filter(entry => !entry.cancelledAt && entry.shipment?.status === 'Aguardando conferência')) {
+      push({ id: `ship-${order.id}`, title: 'Embalar os produtos com saldo', detail: order.proposalId ?? order.id, to: '/expedicao', type: 'Expedição', responsible: 'Expedição', source: order.id, entity: partnerName(order.customerId), due: order.promisedDate })
+    }
+  }
+  if (is('Manutenção')) {
+    for (const order of state.maintenanceOrders.filter(entry => entry.status !== 'Concluída')) push({ id: order.id, title: order.description, detail: order.type, to: '/manutencao', type: 'Manutenção', responsible: 'Manutenção', source: order.id, entity: state.assets.find(asset => asset.id === order.assetId)?.name ?? order.assetId })
+  }
+  if (is('Assistência')) {
+    for (const entry of state.technicalServiceOrders.filter(item => !['Concluída', 'Cancelada'].includes(item.status))) push({ id: entry.id, title: entry.description, detail: entry.status, to: '/assistencia', record: { kind: 'technical', id: entry.id }, type: 'Assistência', responsible: entry.technicianId ? userName(entry.technicianId) : 'Assistência', source: entry.id, entity: partnerName(entry.partnerId), due: entry.scheduledFor })
+  }
+  if (is('Engenharia')) {
+    for (const entry of (state.revisionRequests ?? []).filter(item => item.status === 'Em avaliação')) {
+      push({ id: `${entry.id}-direcionar`, title: `Direcionar ${entry.id}: ${entry.title}`, detail: `${entry.origin} · ${entry.originCode}`, to: `/revisoes/${entry.id}`, type: 'Revisão', responsible: 'Engenharia', source: entry.id, entity: entry.originCode, due: entry.deadline })
+    }
+    for (const item of state.items.filter(entry => !entry.catalog?.deletedAt && (entry.catalog?.lifecycle === 'Em criação ou revisão' || entry.draft))) {
+      const target = item.draft ?? item
+      if (target.catalog?.revisionOrigin?.kind === 'ECO') continue
+      push({ id: `${item.id}-publicar`, title: item.draft ? `Publicar a revisão de ${item.name}` : `Concluir o cadastro de ${item.name}`, detail: item.draft ? `Versão v${target.catalog?.publishedVersion ?? 0} em revisão` : 'Produto em criação', to: `/produtos/item/${item.id}`, type: 'Cadastro', responsible: 'Engenharia', source: item.code, entity: item.name })
+    }
+  }
+  for (const entry of (state.revisionRequests ?? []).filter(item => item.status === 'Em andamento')) {
+    for (const [index, task] of entry.tasks.entries()) {
+      if (task.status === 'Concluído') continue
+      if (!hasFullAccess(role) && !(userId && task.responsibleId === userId)) continue
+      push({ id: `${entry.id}-${task.id}`, title: `Tarefa ${index + 1}: ${task.description}`, detail: `${entry.title}${task.end && task.end < today() ? ' · atrasada' : ''}`, to: `/revisoes/${entry.id}`, type: 'Revisão', responsible: task.responsibleName ?? '—', source: entry.id, entity: entry.originCode, due: task.end })
     }
   }
   for (const project of state.projects.filter(item => item.status === 'Em andamento' || item.status === 'Planejado')) {
     const owner = state.users.find(entry => entry.id === project.ownerId)
     if (!hasFullAccess(role) && owner?.role !== role) continue
     for (const milestone of project.milestones.filter(item => !item.done && item.dueDate <= addDays(today(), 7))) {
-      tasks.push({ id: `${project.id}-${milestone.id}`, title: milestone.title, detail: `${project.name} · ${milestone.dueDate < today() ? 'atrasado' : 'esta semana'}`, to: '/projetos', record: { kind: 'project', id: project.id } })
+      push({ id: `${project.id}-${milestone.id}`, title: milestone.title, detail: `${project.name} · ${milestone.dueDate < today() ? 'atrasado' : 'esta semana'}`, to: '/projetos', record: { kind: 'project', id: project.id }, type: 'Projeto', responsible: owner?.name ?? 'Projetos', source: project.id, entity: project.partnerId ? partnerName(project.partnerId) : project.name, due: milestone.dueDate })
     }
   }
   for (const alert of state.budgetAlerts.filter(item => item.status === 'Aberto' && (is('Financeiro') || (Boolean(userId) && (item.notifiedUserIds ?? []).includes(userId))))) {
     const allocation = budgetDomain.allocationOf(state, alert.categoryId, alert.period)
-    tasks.push({ id: alert.id, title: alert.kind === 'Bloqueio' ? 'Lançamento retido por saldo' : `Orçamento em alerta · ${alert.period}`, detail: `${alert.message} O ciente fica em Minhas tarefas e no sino.`, to: '/tarefas', record: allocation ? { kind: 'budget', id: allocation.id } : undefined })
+    const category = state.budgetCategories.find(entry => entry.id === alert.categoryId)
+    push({
+      id: alert.id, title: alert.kind === 'Bloqueio' ? 'Lançamento retido por saldo' : `Orçamento em alerta · ${alert.period}`, detail: `${alert.message} O ciente fica em Minhas tarefas e no sino.`, to: '/orcamentos',
+      record: allocation ? { kind: 'budget', id: allocation.id } : undefined, type: 'Orçamento', responsible: (alert.notifiedUserIds ?? []).includes(userId) ? userName(userId) : 'Financeiro',
+      source: category?.code ?? alert.categoryId, entity: category?.name ?? alert.categoryId, action: alert.kind === 'Alerta' ? 'ciente' : undefined,
+    })
   }
   for (const entry of state.budgetExceptions.filter(item => item.status === 'Pendente' && budgetDomain.canDecide(item, role))) {
     const title = entry.kind === 'Saldo excedido' ? `Liberar ${entry.sourceId} acima do saldo` : entry.kind === 'Sem vínculo' ? 'Vincular nota sem origem' : `Pagamento retido · ${entry.kind}`
     const detail = entry.kind === 'Saldo excedido' ? `${entry.description} A decisão fica no sino.` : entry.kind === 'Sem vínculo' ? `${entry.description} O vínculo é feito em Ações.` : entry.description
-    tasks.push({ id: entry.id, title, detail, to: '/orcamentos' })
+    push({ id: entry.id, title, detail, to: '/orcamentos', type: 'Aprovação', responsible: 'Financeiro', source: entry.sourceId ?? entry.id, entity: entry.description })
   }
   return tasks
 }

@@ -2,7 +2,7 @@
 import { computed, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { IconSeta } from '../icons/ds'
-import { AREAS, areaDestination, moduleFeature, navTarget } from '../navigation'
+import { AREAS, areaDestination, canOpen, moduleFeature, navTarget } from '../navigation'
 import { useErpStore } from '../stores/erp'
 import { useUiStore } from '../stores/ui'
 
@@ -24,7 +24,7 @@ const AREA_PHOTO: Record<string, string> = {
 const area = computed(() => AREAS.find(entry => entry.id === route.params.id))
 const photo = computed(() => (area.value && AREA_PHOTO[area.value.id]) || '')
 const groups = computed(() => (area.value?.groups ?? [])
-  .map(group => ({ ...group, items: group.items.filter(item => item.pending || can(item.module)) }))
+  .map(group => ({ ...group, items: group.items.filter(item => item.pending || canOpen(item, can)) }))
   .filter(group => group.items.length))
 
 watch(() => ui.role, () => {

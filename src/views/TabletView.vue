@@ -6,7 +6,9 @@ import {
 } from 'lucide-vue-next'
 import { elapsedMs, injectionSetup, openCorrective, PAUSE_REASONS, SCRAP_REASONS } from '../domain/engine'
 import { carrierChoices } from '../domain/partners'
+import { inspectionChecklist } from '../domain/quality'
 import { showOnFloor } from '../domain/resources'
+import { shippingCards, type ShippingCard } from '../domain/shipping'
 import { useErpStore } from '../stores/erp'
 import { useUiStore } from '../stores/ui'
 import type { Operation, ProductionOrder, Resource, Role, User } from '../types/domain'
@@ -21,7 +23,6 @@ const ui = useUiStore()
 const FLOOR_ROLES: Role[] = ['Operador', 'Líder de produção', 'Almoxarifado', 'Qualidade', 'Expedição', 'Manutenção']
 const ALERTS = ['Falta de material no posto', 'Dúvida na instrução de trabalho', 'Problema de qualidade na peça', 'Preciso de ajuda na máquina']
 const carriers = computed(() => carrierChoices(store.state))
-const QUALITY_CHECKS = ['Dimensional e encaixe do tablet', 'Acabamento sem riscos ou rebarbas', 'Fixação de parafusos e película', 'Etiqueta de lote e embalagem']
 
 const step = ref<Step>('login')
 const sheet = ref<Sheet>(null)
@@ -33,7 +34,7 @@ const focusId = ref('')
 const almoxTab = ref<'separar' | 'receber'>('separar')
 const scanned = ref<string[]>([])
 const qualityChecks = ref<boolean[]>([])
-const shipForm = ref({ volumes: 1, carrier: '' })
+const shipForm = ref({ carrier: '' })
 const report = ref({ good: 0, scrap: 0, reason: '' })
 const pauseReason = ref('')
 const rejectForm = ref({ quantity: 1, reason: SCRAP_REASONS[3] })
@@ -234,9 +235,11 @@ const firstPieces = computed(() => store.state.productionOrders.flatMap(op => op
   .map(operation => ({ op, operation }))))
 const inspectionOp = computed(() => store.state.productionOrders.find(op => op.id === focusId.value && op.status === 'Inspeção'))
 
+const qualityItems = computed(() => inspectionOp.value ? inspectionChecklist(store.state, inspectionOp.value.itemId).items : [])
+
 function openInspection(op: ProductionOrder) {
   focusId.value = op.id
-  qualityChecks.value = QUALITY_CHECKS.map(() => false)
+  qualityChecks.value = inspectionChecklist(store.state, op.itemId).items.map(() => false)
   step.value = 'work'
 }
 
@@ -252,22 +255,22 @@ function confirmReject() {
 }
 
 /* ---------- Expedição ---------- */
-const shipments = computed(() => store.state.salesOrders.filter(order => order.shipment && order.shipment.status !== 'Faturado'))
-const shipOrder = computed(() => store.state.salesOrders.find(order => order.id === focusId.value))
+const shipments = computed(() => shippingCards(store.state).filter(card => card.status !== 'Coletada'))
+const shipCard = computed(() => shipments.value.find(card => card.key === focusId.value))
 
-function openShipment(orderId: string, quantity: number) {
-  focusId.value = orderId
-  shipForm.value = { volumes: Math.ceil(quantity / 12), carrier: carriers.value[0] ?? '' }
+function openShipment(card: ShippingCard) {
+  focusId.value = card.key
+  shipForm.value = { carrier: card.carrier !== 'A definir' ? card.carrier : carriers.value[0] ?? '' }
   step.value = 'work'
 }
 
-function confirmConference() {
-  if (shipOrder.value) store.confirmShipment(shipOrder.value.id, shipForm.value.volumes, shipForm.value.carrier, operator())
+function packCard() {
+  if (shipCard.value && store.packShipment(shipCard.value.salesOrderId, shipForm.value.carrier, operator())) back()
 }
 
-function dispatch() {
-  if (!shipOrder.value) return
-  store.shipOrder(shipOrder.value.id, operator())
+async function collectCard() {
+  if (!shipCard.value?.dispatchId) return
+  await store.collectShipment(shipCard.value.dispatchId, operator())
   back()
 }
 
@@ -370,7 +373,7 @@ const openAlerts = computed(() => store.state.alerts.filter(alert => !alert.reso
             <p class="t-title">Minha fila</p>
             <p class="t-sub">{{ queue.length }} tarefa(s) liberada(s) neste posto</p>
             <button v-for="entry in queue" :key="entry.operation.id" class="t-list-item" @click="openOperation(entry.op, entry.operation)">
-              <div><strong>{{ entry.operation.name }} · {{ store.itemLabel(entry.op.itemId) }}</strong><span>{{ entry.op.id }} · pedido {{ entry.op.salesOrderId }} · {{ entry.operation.good }}/{{ entry.op.quantity }} un. · entrega {{ fmtDate(entry.op.dueDate) }}</span></div>
+              <div><strong>{{ entry.operation.name }} · {{ store.itemLabel(entry.op.itemId) }}</strong><span>{{ entry.op.id }} · {{ entry.op.salesOrderId ? `pedido ${entry.op.salesOrderId}` : 'produção para estoque' }} · {{ entry.operation.good }}/{{ entry.op.quantity }} un. · entrega {{ fmtDate(entry.op.dueDate) }}</span></div>
               <span class="status" :class="entry.operation.status === 'Em execução' ? 'info' : entry.operation.status === 'Pausada' ? 'warning' : 'success'">{{ entry.operation.status === 'Disponível' ? 'Pronta para iniciar' : entry.operation.status }}</span>
             </button>
             <div v-if="!queue.length" class="t-empty"><strong>Nenhuma tarefa liberada</strong>Quando o almoxarifado entregar o kit ou a etapa anterior terminar, a tarefa aparece aqui.</div>
@@ -388,7 +391,7 @@ const openAlerts = computed(() => store.state.alerts.filter(alert => !alert.reso
           <template v-else-if="step === 'work' && current">
             <div class="t-hero" :class="{ paused: current.operation.status === 'Pausada', blocked: !!blocked }">
               <div>
-                <small>{{ current.op.id }} · pedido {{ current.op.salesOrderId }}</small>
+                <small>{{ current.op.id }} · {{ current.op.salesOrderId ? `pedido ${current.op.salesOrderId}` : 'produção para estoque' }}</small>
                 <h2>{{ current.operation.name }}</h2>
                 <small>{{ store.itemLabel(current.op.itemId) }}<template v-if="current.op.revisionId"> · revisão {{ revisionCode(current.op.revisionId) }}</template><template v-if="toolSummary"> · {{ toolSummary }}</template></small>
               </div>
@@ -471,7 +474,7 @@ const openAlerts = computed(() => store.state.alerts.filter(alert => !alert.reso
             <p class="t-title" :style="firstPieces.length ? 'margin-top:16px' : ''">Lotes para inspecionar</p>
             <p class="t-sub">{{ inspections.length }} lote(s) aguardando</p>
             <button v-for="op in inspections" :key="op.id" class="t-list-item" @click="openInspection(op)">
-              <div><strong>{{ op.id }} · {{ store.itemLabel(op.itemId) }}</strong><span>{{ op.quantity }} un. · pedido {{ op.salesOrderId }}</span></div>
+              <div><strong>{{ op.id }} · {{ store.itemLabel(op.itemId) }}</strong><span>{{ op.quantity }} un. · {{ op.salesOrderId ? `pedido ${op.salesOrderId}` : 'produção para estoque' }}</span></div>
               <span class="status warning">Inspecionar</span>
             </button>
             <div v-if="!inspections.length" class="t-empty"><strong>Nenhum lote aguardando</strong>Lotes chegam quando a montagem conclui a última etapa.</div>
@@ -480,7 +483,7 @@ const openAlerts = computed(() => store.state.alerts.filter(alert => !alert.reso
           <template v-else-if="step === 'work' && stationKind === 'Qualidade' && inspectionOp">
             <p class="t-title">Inspeção {{ inspectionOp.id }}</p>
             <p class="t-sub">{{ store.itemLabel(inspectionOp.itemId) }} · {{ inspectionOp.quantity }} un.</p>
-            <button v-for="(check, index) in QUALITY_CHECKS" :key="check" class="t-list-item" :class="{ checked: qualityChecks[index] }" @click="qualityChecks[index] = !qualityChecks[index]">
+            <button v-for="(check, index) in qualityItems" :key="check" class="t-list-item" :class="{ checked: qualityChecks[index] }" @click="qualityChecks[index] = !qualityChecks[index]">
               <strong>{{ check }}</strong><span class="t-check" :class="{ on: qualityChecks[index] }"><Check v-if="qualityChecks[index]" :size="18" /></span>
             </button>
             <div class="t-actions" style="grid-template-columns:1fr 1fr; margin-top:6px">
@@ -491,30 +494,31 @@ const openAlerts = computed(() => store.state.alerts.filter(alert => !alert.reso
 
           <!-- Expedição -->
           <template v-else-if="step === 'queue' && stationKind === 'Expedição'">
-            <p class="t-title">Cargas do dia</p>
-            <p class="t-sub">Confira os volumes antes de carregar</p>
-            <button v-for="order in shipments" :key="order.id" class="t-list-item" :disabled="order.shipment!.status === 'Expedido'" @click="openShipment(order.id, order.quantity)">
-              <div><strong>{{ order.id }} · {{ store.customerName(order.customerId) }}</strong><span>{{ store.itemLabel(order.itemId) }} · {{ order.quantity }} un.</span></div>
-              <span class="status" :class="order.shipment!.status === 'Conferido' ? 'success' : order.shipment!.status === 'Expedido' ? 'info' : 'warning'">{{ order.shipment!.status === 'Expedido' ? 'Aguardando NF-e' : order.shipment!.status }}</span>
+            <p class="t-title">Cargas da semana</p>
+            <p class="t-sub">Embale os produtos com saldo e registre a coleta</p>
+            <button v-for="card in shipments" :key="card.key" class="t-list-item" @click="openShipment(card)">
+              <div><strong>{{ card.number }} · {{ store.partnerName(card.partnerId) }}</strong><span>{{ card.items.map(item => `${store.item(item.itemId).code} × ${item.quantity}`).join(' · ') }} · sai em {{ fmtDate(card.departure) }}</span></div>
+              <span class="status" :class="card.tone === 'embalada' ? 'success' : card.tone === 'completa' ? 'warning' : 'danger'">{{ card.status }}</span>
             </button>
-            <div v-if="!shipments.length" class="t-empty"><strong>Nenhuma carga pendente</strong>Pedidos aprovados pela qualidade aparecem aqui.</div>
+            <div v-if="!shipments.length" class="t-empty"><strong>Nenhuma carga pendente</strong>Pedidos com o planejamento completo aparecem aqui.</div>
           </template>
 
-          <template v-else-if="step === 'work' && stationKind === 'Expedição' && shipOrder?.shipment">
-            <p class="t-title">{{ shipOrder.id }} · {{ store.customerName(shipOrder.customerId) }}</p>
-            <p class="t-sub">{{ store.itemLabel(shipOrder.itemId) }} · {{ shipOrder.quantity }} un.</p>
-            <template v-if="shipOrder.shipment.status === 'Aguardando conferência'">
-              <p class="counter-label">Volumes conferidos</p>
-              <div class="counter-box"><button @click="shipForm.volumes = Math.max(1, shipForm.volumes - 1)">−</button><b>{{ shipForm.volumes }}</b><button @click="shipForm.volumes++">+</button></div>
+          <template v-else-if="step === 'work' && stationKind === 'Expedição' && shipCard">
+            <p class="t-title">{{ shipCard.number }} · {{ store.partnerName(shipCard.partnerId) }}</p>
+            <p class="t-sub">{{ shipCard.status }}{{ shipCard.partial ? ' · embarque parcial' : '' }}</p>
+            <div v-for="item in shipCard.items" :key="item.lineId" class="t-list-item">
+              <div><strong>{{ store.itemLabel(item.itemId) }}</strong><span>{{ store.item(item.itemId).code }} · {{ item.quantity }} un.</span></div>
+              <span class="status" :class="item.ready ? 'success' : 'danger'">{{ item.ready ? 'Saldo disponível' : 'Aguardando saldo' }}</span>
+            </div>
+            <template v-if="!shipCard.dispatchId">
               <p class="counter-label" style="margin-top:12px">Transportadora</p>
               <div class="t-grid two"><button v-for="carrier in carriers" :key="carrier" class="t-reason" :class="{ on: shipForm.carrier === carrier }" @click="shipForm.carrier = carrier">{{ carrier }}</button></div>
-              <button class="t-btn start" style="width:100%; margin-top:14px" @click="confirmConference"><Check :size="20" /> Confirmar conferência</button>
+              <button class="t-btn start" style="width:100%; margin-top:14px" :disabled="!shipCard.items.some(item => item.ready)" @click="packCard"><Check :size="20" /> Marcar como embalada</button>
             </template>
-            <template v-else-if="shipOrder.shipment.status === 'Conferido'">
-              <div class="t-progress" style="grid-template-columns:1fr 1fr"><div><b>{{ shipOrder.shipment.volumes }}</b><span>volumes</span></div><div><b style="font-size:20px">{{ shipOrder.shipment.carrier }}</b><span>transportadora</span></div></div>
-              <button class="t-btn finish" style="width:100%" @click="dispatch"><Truck :size="20" /> Carregar e expedir (solicita NF-e no Omie)</button>
+            <template v-else>
+              <div class="t-progress" style="grid-template-columns:1fr 1fr"><div><b>{{ shipCard.items.length }}</b><span>produtos</span></div><div><b style="font-size:20px">{{ shipCard.carrier }}</b><span>transportadora</span></div></div>
+              <button class="t-btn finish" style="width:100%" @click="collectCard"><Truck :size="20" /> Registrar coleta (solicita NF-e no Omie)</button>
             </template>
-            <div v-else class="t-empty"><strong>{{ shipOrder.shipment.status }}</strong>{{ shipOrder.shipment.invoice ?? 'Aguardando NF-e do Omie' }}</div>
           </template>
 
           <!-- Manutenção -->

@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import StatusBadge from '../../components/StatusBadge.vue'
-import { NCM_TABLE, approvalIssues, catalogOf, layersOf, ncmInfo } from '../../domain/catalog'
+import { NCM_TABLE, catalogOf, layersOf, ncmInfo, publicationIssues } from '../../domain/catalog'
 import { spedRegisters } from '../../domain/catalogExtensions'
 import { today } from '../../domain/engine'
 import { useErpStore } from '../../stores/erp'
@@ -17,7 +17,9 @@ const query = ref('')
 const ncm = ref('')
 const onlyPending = ref(false)
 
-const issues = (item: Item) => approvalIssues(item, 'fiscal')
+const FISCAL_ISSUE = /^(NCM|CEST|Origem)/
+/** Pendência fiscal do que vai ser publicado: a revisão aberta, quando há uma. */
+const issues = (item: Item) => publicationIssues(store.state, item.draft ?? item).filter(issue => FISCAL_ISSUE.test(issue))
 const rows = computed(() => store.state.items.filter(item => {
   const catalog = catalogOf(item)
   if (catalog.deletedAt || !layersOf(item).includes('fiscal')) return false
@@ -48,7 +50,7 @@ function downloadSped() {
   </div>
   <FiscalMatrixPanel v-if="view === 'matriz'" />
   <article v-else-if="view === 'sped'" class="card flush">
-    <div class="section-head"><div><h2>SPED · Bloco 0</h2><p>Registros 0190 (unidades), 0200 (produtos) e 0220 (fatores de conversão) da EFD ICMS/IPI, gerados do cadastro ativo. Em criação, homologação e kit virtual ficam de fora.</p></div>
+    <div class="section-head"><div><h2>SPED · Bloco 0</h2><p>Registros 0190 (unidades), 0200 (produtos) e 0220 (fatores de conversão) da EFD ICMS/IPI, gerados do cadastro publicado. Produto nunca publicado e kit virtual ficam de fora.</p></div>
       <button class="button" @click="downloadSped">Baixar .txt ({{ sped.count }} produtos)</button>
     </div>
     <p v-if="sped.issues.length" class="notice warning" style="margin:0 16px 10px">{{ sped.issues.join(' · ') }}</p>

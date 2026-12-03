@@ -29,7 +29,7 @@ function go(path: string) {
         <aside class="drawer">
           <header class="drawer-header">
             <div>
-              <span class="eyebrow">{{ op.kind === 'Injeção' ? 'OP de injeção · a peça plástica' : 'OP de montagem · o case' }} · pedido {{ op.salesOrderId }}</span>
+              <span class="eyebrow">{{ op.kind === 'Injeção' ? 'OP de injeção · a peça plástica' : 'OP de montagem · o case' }} · {{ op.salesOrderId ? `pedido ${(op.salesOrderIds?.length ? op.salesOrderIds : [op.salesOrderId]).join(', ')}` : 'produção para estoque' }}</span>
               <h2>{{ op.id }}</h2>
               <p>{{ store.itemLabel(op.itemId) }} · {{ op.quantity }} un.</p>
             </div>
@@ -51,7 +51,7 @@ function go(path: string) {
               <button v-if="op.status === 'Planejada'" class="button" @click="store.pickOp(op.id)"><PackageCheck :size="15" /> Separar kit e liberar</button>
               <button v-if="op.status === 'Inspeção'" class="button" @click="go('/qualidade')"><ShieldCheck :size="15" /> Ir para inspeção</button>
               <button v-if="['Liberada', 'Em produção'].includes(op.status)" class="button secondary" @click="go('/tablet')"><Tablet :size="15" /> Abrir no tablet</button>
-              <button class="button secondary" @click="ui.orderDrawer = op.salesOrderId; ui.opDrawer = null">Ver pedido</button>
+              <button v-if="op.salesOrderId" class="button secondary" @click="ui.orderDrawer = op.salesOrderId; ui.opDrawer = null">Ver pedido</button>
             </div>
 
             <h3 class="drawer-title">Materiais</h3>

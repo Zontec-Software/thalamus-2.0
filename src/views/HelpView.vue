@@ -11,7 +11,7 @@ const ui = useUiStore()
 
 const PROCESS = [
   { area: 'Omie', title: 'Pedido aprovado', text: 'O comercial aprova no Omie e o pedido chega sozinho ao Thalamus.' },
-  { area: 'PCP', title: 'Planejamento', text: 'Explode a estrutura, reserva estoque, cria OPs de injeção e montagem.' },
+  { area: 'PCP', title: 'Planejamento', text: 'Reserva o estoque e gera à mão a OP de cada produto das propostas, juntando linhas quando convém.' },
   { area: 'Compras', title: 'Materiais', text: 'O que falta vira requisição; o pedido de compra é emitido no Omie.' },
   { area: 'Almoxarifado', title: 'Separação', text: 'Kit separado no tablet libera a OP para a máquina ou célula.' },
   { area: 'Injeção', title: 'Peças injetadas', text: 'Operador aponta no tablet; peças boas entram no estoque intermediário.' },
@@ -30,7 +30,10 @@ const LEGACY = [
   { before: 'Programação de máquinas que se perdia ao recarregar', after: 'Programação persistida e validada por tipo de recurso' },
 ]
 
-const modules = NAVIGATION.flatMap(group => group.items).filter((item): item is NavItem & { to: string } => !!item.to && !!PAGE_TOURS[item.to])
+const guidePath = (to: string) => PAGE_TOURS[to] ? to : Object.keys(PAGE_TOURS).find(key => key.startsWith(`${to}/`))
+const modules = NAVIGATION.flatMap(group => group.items)
+  .filter((item): item is NavItem & { to: string } => !!item.to && !!guidePath(item.to))
+  .map(item => ({ ...item, guide: guidePath(item.to)! }))
 
 function openGuide(to: string) {
   router.push(to).then(() => setTimeout(() => ui.startTour(to, PAGE_TOURS[to]), 600))
@@ -102,7 +105,7 @@ function replayWelcome() {
   <article class="card">
     <div class="section-head"><div><h2><CircleHelp :size="17" style="vertical-align:-3px" /> Guias por módulo</h2><p>Abre a tela e mostra, passo a passo, cada área importante</p></div></div>
     <div class="filter-row" style="flex-wrap:wrap">
-      <button v-for="item in modules" :key="item.to" class="button secondary small" @click="openGuide(item.to)"><component :is="item.icon" :size="13" /> {{ item.label }}</button>
+      <button v-for="item in modules" :key="item.to" class="button secondary small" @click="openGuide(item.guide)"><component :is="item.icon" :size="13" /> {{ item.label }}</button>
     </div>
   </article>
 

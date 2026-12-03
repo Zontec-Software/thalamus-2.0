@@ -14,11 +14,13 @@ const actionCount = computed(() => productActions(store.state, store.can, ui.use
 
 const links = computed(() => [
   { to: '/produtos', label: 'Portfólio', exact: true, count: 0 },
-  { to: '/produtos/classificacao', label: 'Classificação', count: 0 },
   { to: '/produtos/acoes', label: 'Ações', count: actionCount.value },
+  { to: '/produtos/estoque', label: 'Estoque', count: 0 },
+  { to: '/produtos/ferramental', label: 'Ferramental', count: 0 },
 ])
 function current(link: { to: string; exact?: boolean }) {
-  return link.exact ? route.path === link.to : route.path.startsWith(link.to)
+  if (link.exact) return route.path === link.to || route.path.startsWith(`${link.to}/situacao/`)
+  return route.path.startsWith(link.to)
 }
 </script>
 

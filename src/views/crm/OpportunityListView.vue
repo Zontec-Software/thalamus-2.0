@@ -21,17 +21,17 @@ import { opportunityList, useCrmScope } from './shared'
 const store = useErpStore()
 const router = useRouter()
 const chat = useOpportunityChatStore()
-const { opportunities, tenantName } = useCrmScope()
+const { opportunities, companyName, companyOfRecord } = useCrmScope()
 const typed = ref(opportunityList.query)
 
 function haystack(entry: Opportunity) {
-  return [entry.id, entry.title, entry.stage, entry.temperature, store.partnerName(entry.partnerId), store.userName(entry.ownerId), tenantName(entry.tenantId), fmtDate(entry.expectedClose), fmtCurrency(entry.value)]
+  return [entry.id, entry.title, entry.stage, entry.temperature, store.partnerName(entry.partnerId), store.userName(entry.ownerId), companyName(companyOfRecord(entry)), fmtDate(entry.expectedClose), fmtCurrency(entry.value)]
     .join(' ').toLowerCase()
 }
 const filtered = computed(() => {
-  const terms = opportunityList.query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const term = opportunityList.query.trim().toLowerCase()
   return opportunities.value
-    .filter(entry => terms.every(term => haystack(entry).includes(term)))
+    .filter(entry => !term || haystack(entry).includes(term))
     .sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? '') || b.id.localeCompare(a.id))
 })
 const { page, size, pages, slice } = usePager(filtered, 25, 'oportunidades')
@@ -60,11 +60,11 @@ const open = (entry: Opportunity) => router.push(`/crm/oportunidade/${entry.id}`
           <td><StatusBadge :value="entry.temperature ?? 'Frio'" /></td>
           <td>{{ store.userName(entry.ownerId) }}</td>
           <td :class="{ 'risk-text': opportunityIsOpen(entry) && entry.expectedClose < today() }">{{ fmtDate(entry.expectedClose) }}</td>
-          <td>{{ tenantName(entry.tenantId) }}</td>
+          <td>{{ companyName(companyOfRecord(entry)) }}</td>
         </tr>
       </tbody>
     </table>
-    <p v-if="!filtered.length" class="empty-note">Nenhuma oportunidade para essa pesquisa.</p>
+    <p v-if="!filtered.length" class="empty-note">Nenhuma oportunidade encontrada.</p>
     <TablePager v-model:page="page" v-model:size="size" :pages="pages" :range="`${filtered.length} oportunidade(s)`" />
   </article>
 </template>
