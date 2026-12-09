@@ -186,7 +186,13 @@ Erros: sem sessão `401`; sem chave válida `403`; `ids` ou `limit` inválidos `
 
 **Web (`thalamus2-suprimentos-web`, branch `main`, commits `4cdf6d0` e `2d99a29`):** scaffold do remoto e tela do Almoxarifado, com saldo, reserva, contagem e inventário inicial pela busca do cadastro da Engenharia. Testada com a casca local; o tenant de teste não tem insumo estocável, então a busca do inventário inicial volta vazia.
 
-**Ainda não entregue:** Demandas, Compras, Fornecedores, pedido de compra no Omie e as propagações para Operações, Engenharia e Comercial (listadas acima; dependem de aprovação).
+**API (`thalamus2-suprimentos-api`, branch `main`, commits `f14bddd`, `bffc412` e `e798527`, mais `8d3d90b` para a busca de insumo de Compras):** Demandas entregues (`DEM-NNNN`, origens Proposta comercial e Ordem de produção, deliberação, liberação com reserva e entrega) e Compras entregues (`REQ-NNNN`, cotações de até três por item, aprovação que gera `PC-NNNN`, registro da compra e recebimento com entrada no livro de movimentos, idempotente). Origem de compra direta (Criação direta da área, OS, Projeto e PAP) e Amostra não estão disponíveis e ficam escondidas na tela. Rotas em `thalamus2-suprimentos-api/docs/contrato-rotas.md`.
+
+**Web (`thalamus2-suprimentos-web`, branch `main`, commits `7fe521f` (Demandas) e `89ca33a` (Compras e Recebimento)):** telas de Demandas, Compras (lista em três áreas e ficha da requisição com cotações, deliberação, compra e recebimento) e o painel Recebimentos no Almoxarifado, copiadas do Base44. Recebimento não tem rota própria: a entrada acontece na requisição e o painel só lista o que está programado.
+
+**Core-web (`thalamus2-core-web`, commit `ab4f2b6`):** caminho `/compras` no módulo, para o fallback quando o remoto está fora do ar.
+
+**Ainda não entregue:** pedido de compra no Omie (o `PC-NNNN` é gerado e o evento `PedidoCompraEmitido` fica pendente, sem manipulador até a conta de teste validar o mapeamento), as propagações para Operações, Engenharia e Comercial (listadas acima; dependem de aprovação) e a rota de Recebimento como tela própria (o menu "Recebimento" segue "Em breve" até haver decisão).
 
 **Pendências da API:** mínimo e criticidade do item só saem quando a Engenharia publicar esses campos; a concorrência por item precisa ser validada em MySQL ou PostgreSQL (o SQLite de teste não trava linhas).
 
